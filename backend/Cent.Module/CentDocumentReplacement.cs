@@ -9,11 +9,17 @@ internal static class CentDocumentReplacement
 {
     public sealed record Input(Guid DraftId, string Title, int SortOrder, CentAdminEndpoints.SectionInput[] Sections);
     internal const string StagePrefix = "STAGE_PDF:";
+    private const string ApplyPrefix = "REPLACE_PDF:";
     internal static string StageAction(Guid targetId) => StagePrefix + targetId.ToString("N");
+
+    // Only a completed replacement switches an imported lesson to PDF delivery.
+    // Its source identity remains available for curriculum and access checks.
+    internal static async Task<bool> UsesImportedHtml(CentDbContext db, Guid documentId, Guid? sourceId, CancellationToken ct) =>
+        sourceId is not null && !(await db.Pages.AnyAsync(p => p.DocumentId == documentId, ct) &&
+            await db.Audit.AnyAsync(a => a.EntityId == documentId && a.Action.StartsWith(ApplyPrefix), ct));
 
     public static async Task CheckAllowed(CentDbContext db, CentDocument document, CancellationToken ct)
     {
-        CentModule.Check(document.SourceId == null, "فایل منبع نسخه‌دار از مسیر انتشار محتوا تغییر می‌کند.", 409, "versioned_resource");
         CentModule.Check(!await db.Audit.AnyAsync(a => a.EntityId == document.Id && a.Action.StartsWith(StagePrefix), ct),
             "این فایل پیش‌نویس جایگزینی است. ویرایش را از درس اصلی ادامه دهید.", 409, "replacement_draft");
         CentModule.Check(!await db.Notes.AnyAsync(x => x.DocumentId == document.Id, ct),
@@ -28,7 +34,7 @@ internal static class CentDocumentReplacement
         CentModule.Check(input.SortOrder is >= 0 and <= 10000 && input.DraftId != id, "پیش‌نویس یا ترتیب نمایش نامعتبر است.");
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         var document = await CentAdminManagement.Find(db.Documents, id, "درس", ct);
-        var action = $"REPLACE_PDF:{input.DraftId:N}";
+        var action = $"{ApplyPrefix}{input.DraftId:N}";
         var draft = await db.Documents.SingleOrDefaultAsync(x => x.Id == input.DraftId, ct);
         if (draft is null && await db.Audit.AnyAsync(x => x.EntityId == id && x.Action == action, ct))
             return Results.Ok(document);

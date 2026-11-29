@@ -7,7 +7,7 @@ public sealed record ExamQuestion(Guid QuestionId, string QuestionRevisionId, st
     string Difficulty, string Stem, ExamOption[] Options, string CorrectOptionId, string Explanation,
     string? GroupRevisionId = null, string? PassageRevisionId = null, string? Media = null);
 public sealed record ExamEligibility(string QuestionRevisionId, string SectionKey, string Status);
-public sealed record ExamContentManifest(string ExamVersionId, string SyllabusRevisionId,
+public sealed record ExamContentManifest(string ExamVersionId, string? SyllabusRevisionId,
     ExamQuestion[] Questions, ExamPassage[] Passages, ExamGroup[] Groups, ExamEligibility[] Eligibility);
 public sealed record AssignedExamQuestion(Guid SectionId, int SectionPosition, ExamQuestion Question);
 public sealed record ExamRulesSnapshot(ExamDefinition Definition, string RulesSnapshotId,
@@ -27,11 +27,11 @@ public static class CentExamAssembly
 {
     // An exact subset of atomic groups is selected. Greedy selection could report a false shortfall.
     public static CentExamRun Assemble(Guid owner, Guid requestId, ExamDefinition definition,
-        ExamContentManifest manifest, string admissionPolicyId, DateTimeOffset now)
+        ExamContentManifest manifest, string admissionPolicyId, DateTimeOffset now, bool bankExam = false)
     {
         definition.Validate();
-        Ready(definition.SubmissionPolicyId is not null && definition.SyllabusRevisionId is not null &&
-            definition.ContentReleaseId is not null && !string.IsNullOrWhiteSpace(admissionPolicyId));
+        Ready(definition.SubmissionPolicyId is not null && (bankExam || definition.SyllabusRevisionId is not null &&
+            definition.ContentReleaseId is not null) && !string.IsNullOrWhiteSpace(admissionPolicyId));
         Ready(manifest.ExamVersionId == definition.ExamVersionId && manifest.SyllabusRevisionId == definition.SyllabusRevisionId);
         Ready(manifest.Questions.Select(q => q.QuestionRevisionId).Distinct().Count() == manifest.Questions.Length &&
             manifest.Questions.Select(q => q.QuestionId).Distinct().Count() == manifest.Questions.Length &&
@@ -41,12 +41,12 @@ public static class CentExamAssembly
         var groups = manifest.Groups.ToDictionary(g => g.GroupRevisionId, StringComparer.Ordinal);
         var passages = manifest.Passages.ToDictionary(p => p.PassageRevisionId, StringComparer.Ordinal);
         foreach (var q in manifest.Questions) {
-            Ready(q.QuestionId != Guid.Empty && q.TopicId != Guid.Empty && !string.IsNullOrWhiteSpace(q.QuestionRevisionId) &&
-                !string.IsNullOrWhiteSpace(q.Stem) && !string.IsNullOrWhiteSpace(q.Explanation) &&
-                q.Options is { Length: ExamDefinition.OptionCount } &&
+            Ready(q.QuestionId != Guid.Empty && (bankExam || q.TopicId != Guid.Empty) && !string.IsNullOrWhiteSpace(q.QuestionRevisionId) &&
+                !string.IsNullOrWhiteSpace(q.Stem) && (bankExam || !string.IsNullOrWhiteSpace(q.Explanation)) &&
+                (bankExam ? q.Options is { Length: >= 2 } : q.Options is { Length: ExamDefinition.OptionCount }) &&
                 q.Options.All(o => !string.IsNullOrWhiteSpace(o.Id) && !string.IsNullOrWhiteSpace(o.Text)) &&
-                q.Options.Select(o => o.Id).Distinct(StringComparer.Ordinal).Count() == ExamDefinition.OptionCount &&
-                q.Options.Select(o => o.Text.Trim()).Distinct(StringComparer.Ordinal).Count() == ExamDefinition.OptionCount &&
+                q.Options.Select(o => o.Id).Distinct(StringComparer.Ordinal).Count() == q.Options.Length &&
+                q.Options.Select(o => o.Text.Trim()).Distinct(StringComparer.Ordinal).Count() == q.Options.Length &&
                 q.Options.Count(o => o.Id == q.CorrectOptionId) == 1);
             Ready((q.GroupRevisionId is null) == (q.PassageRevisionId is null));
             if (q.GroupRevisionId is { } gid) {
@@ -75,7 +75,8 @@ public static class CentExamAssembly
             var units = manifest.Groups.Where(g => g.SubjectId == s.SubjectId && g.QuestionRevisionIds.All(id => Eligible(questions[id])))
                 .Select(g => g.QuestionRevisionIds.Select(id => questions[id]).ToArray())
                 .Concat(manifest.Questions.Where(q => q.GroupRevisionId is null && Eligible(q)).Select(q => new[] { q }))
-                .OrderBy(_ => Random.Shared.Next()).ToArray();
+                .ToArray();
+            if (!bankExam) units = units.OrderBy(_ => Random.Shared.Next()).ToArray();
             var solutions = new Dictionary<int, ExamQuestion[]> { [0] = [] };
             foreach (var unit in units)
                 foreach (var n in solutions.Keys.OrderDescending().ToArray())

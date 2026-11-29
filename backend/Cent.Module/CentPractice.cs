@@ -209,7 +209,7 @@ public static class CentPracticeEndpoints
         admin.MapGet("/", async (CentDbContext db, CancellationToken ct) => Results.Ok((await db.Questions.AsNoTracking().OrderBy(q => q.Topic).Take(100).ToListAsync(ct))
             .Select(q => new { q.Id, q.Subject, q.Topic, q.TopicId, q.Difficulty, q.Text, options = JsonSerializer.Deserialize<string[]>(q.OptionsJson), q.CorrectAnswer, q.Explanation, q.Kind, q.Active })));
         admin.MapPut("/{id:guid}", async (Guid id, QuestionInput input, ClaimsPrincipal p, CentDbContext db, CancellationToken ct) => {
-            CentModule.Check(id != Guid.Empty && Curriculum.CurriculumIdentity.Courses.Any(c => c.Code == input.Subject) && input.Difficulty is "easy" or "medium" or "hard" && input.Kind is "diagnostic" or "simulator" or "both", "نوع سؤال معتبر نیست.");
+            CentModule.Check(id != Guid.Empty && Curriculum.CurriculumIdentity.Courses.Any(c => c.Code == input.Subject) && input.Difficulty is "easy" or "medium" or "hard" && Exams.CentAdminExamDrafts.ValidKind(input.Kind), "نوع سؤال معتبر نیست.");
             CentModule.Check(input.Text is { Length: > 0 and <= 8000 } && input.Topic is { Length: > 0 and <= 500 } &&
                 input.Explanation is { Length: <= 8000 }, "متن و موضوع سؤال را بررسی کنید.");
             CentModule.Check(input.Options is { Length: >= 3 } && input.Options.All(s => s is { Length: <= 1000 } && !string.IsNullOrWhiteSpace(s)) &&

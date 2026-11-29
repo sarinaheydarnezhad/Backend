@@ -580,7 +580,7 @@ namespace Cent.Module.Migrations
 
                     b.ToTable("cent_products", null, t =>
                         {
-                            t.HasCheckConstraint("CK_cent_product_access", "([Kind] IN ('TRAINING', 'SUBJECT') AND [TrainingId] IS NOT NULL AND [DurationDays] IS NULL) OR ([Kind] = 'SUBSCRIPTION' AND [TrainingId] IS NULL AND [DurationDays] BETWEEN 1 AND 366)");
+                            t.HasCheckConstraint("CK_cent_product_access", "([Kind] IN ('TRAINING', 'SUBJECT') AND [TrainingId] IS NOT NULL AND [DurationDays] IS NULL) OR ([Kind] = 'SUBSCRIPTION' AND [TrainingId] IS NULL AND [DurationDays] BETWEEN 1 AND 366) OR ([Kind] = 'EXAM_ATTEMPT' AND [TrainingId] IS NULL AND [DurationDays] IS NULL)");
 
                             t.HasCheckConstraint("CK_cent_product_price", "[PriceRial] > 0");
                         });
@@ -730,6 +730,9 @@ namespace Cent.Module.Migrations
 
                     b.Property<string>("Evidence")
                         .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("PlansJson")
                         .HasColumnType("nvarchar(max)");
 
                     b.Property<string>("Rationale")
@@ -1045,7 +1048,7 @@ namespace Cent.Module.Migrations
                     b.Property<Guid>("EntitlementId")
                         .HasColumnType("uniqueidentifier");
 
-                    b.Property<DateTimeOffset>("ExpiresAt")
+                    b.Property<DateTimeOffset?>("ExpiresAt")
                         .HasColumnType("datetimeoffset");
 
                     b.Property<Guid>("OrderId")
@@ -1078,7 +1081,7 @@ namespace Cent.Module.Migrations
 
                     b.ToTable("cent_subject_access", null, t =>
                         {
-                            t.HasCheckConstraint("CK_cent_subject_term", "[ExpiresAt] > [StartsAt]");
+                            t.HasCheckConstraint("CK_cent_subject_term", "[ExpiresAt] IS NULL OR [ExpiresAt] > [StartsAt]");
                         });
                 });
 
@@ -1095,6 +1098,9 @@ namespace Cent.Module.Migrations
                         .IsRequired()
                         .HasMaxLength(100)
                         .HasColumnType("nvarchar(100)");
+
+                    b.Property<string>("PlansJson")
+                        .HasColumnType("nvarchar(max)");
 
                     b.Property<Guid>("ProductId")
                         .HasColumnType("uniqueidentifier");

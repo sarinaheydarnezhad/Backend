@@ -99,7 +99,7 @@ public sealed class SubjectCommerceTests
         Assert.Empty(await f.Db.Set<CentSubjectAccess>().ToListAsync());
         Assert.Equal("FAILED", (await f.Db.Orders.AsNoTracking().SingleAsync()).Status);
         handler.Success = true; Assert.True(await f.Payments.Confirm(first.Id, default));
-        Assert.All(handler.Amounts, a => Assert.Equal(9_310_000, a));
+        Assert.All(handler.Amounts, a => Assert.Equal(9_800_000, a));
         var second = await f.Order(["biology"]);
         Assert.Equal("payment_reference_reused", (await Assert.ThrowsAsync<CentException>(() => f.Payments.Confirm(second.Id, default))).Code);
         f.Db.ChangeTracker.Clear();
@@ -120,14 +120,6 @@ public sealed class SubjectCommerceTests
         Assert.Empty(await access.ReviewedSources(Guid.NewGuid(), training, default));
     }
 
-    [Theory]
-    [InlineData(1, 0, 4_900_000)] [InlineData(2, 5, 9_310_000)] [InlineData(3, 10, 13_230_000)]
-    [InlineData(4, 15, 16_660_000)] [InlineData(5, 20, 19_600_000)] [InlineData(6, 25, 22_050_000)]
-    public void Exact_integer_tiers(int count, int percent, long total)
-    {
-        var p = CentSubjectPricing.Calculate(count); Assert.Equal(percent, p.Percent); Assert.Equal(total, p.Payable);
-        Assert.Equal(p.Subtotal, p.Discount + p.Payable);
-    }
     [Fact]
     public async Task Catalog_counts_database_rows_and_keeps_unapproved_offers_closed()
     {
@@ -154,7 +146,7 @@ public sealed class SubjectCommerceTests
         Assert.Equal("duplicate_subject", (await Assert.ThrowsAsync<CentException>(() => f.Commerce.Quote(f.Owner.Id, ["math", "math"], default))).Code);
         Assert.Equal("unknown_subject", (await Assert.ThrowsAsync<CentException>(() => f.Commerce.Quote(f.Owner.Id, ["invalid"], default))).Code);
         var q = await f.Commerce.Quote(f.Owner.Id, ["math", "physics"], default);
-        Assert.Equal(9_310_000, q.PayableRial); Assert.Equal(q.PayableRial, q.Lines.Sum(l => l.PayableRial));
+        Assert.Equal(9_800_000, q.PayableRial); Assert.Equal(q.PayableRial, q.Lines.Sum(l => l.PayableRial));
         Assert.Equal(404, (await Assert.ThrowsAsync<CentException>(() => f.Commerce.Checkout(Guid.NewGuid(), q.Id, Guid.NewGuid(), false, "x", default))).Status);
         var request = Guid.NewGuid(); var first = AsJson(await f.Commerce.Checkout(f.Owner.Id, q.Id, request, false, f.Owner.Email, default));
         var row = await f.Db.Set<CentSubjectQuote>().FindAsync(q.Id); row!.ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(-1); await f.Db.SaveChangesAsync();
@@ -186,7 +178,7 @@ public sealed class SubjectCommerceTests
     public async Task Renewal_queues_calendar_months_without_changing_old_grants_and_expiry_is_exclusive()
     {
         await using var f = await Fixture.Create(); var order = await f.Order(["math"]); await f.Pay(order);
-        var original = await f.Db.Set<CentSubjectAccess>().SingleAsync(); var originalEnd = original.ExpiresAt;
+        var original = await f.Db.Set<CentSubjectAccess>().SingleAsync(); var originalEnd = original.ExpiresAt!.Value;
         var q = await f.Commerce.Quote(f.Owner.Id, ["math", "biology"], default);
         Assert.Equal(originalEnd, q.Lines.Single(l => l.SubjectId == "math").CurrentAccessEnd);
         Assert.Equal("renewal_confirmation_required", (await Assert.ThrowsAsync<CentException>(() => f.Commerce.Checkout(f.Owner.Id, q.Id, Guid.NewGuid(), false, f.Owner.Email, default))).Code);
@@ -199,6 +191,66 @@ public sealed class SubjectCommerceTests
         await f.Db.Set<CentSubjectAccess>().Where(a => a.SubjectId == "biology").ExecuteUpdateAsync(s => s.SetProperty(a => a.ExpiresAt, DateTimeOffset.UtcNow));
         Assert.False(await new CentAccess(f.Db).HasSubject(f.Owner.Id, "biology", default));
     }
+    [Fact]
+    public async Task Cart_prices_a_package_and_permanent_course_and_grants_the_frozen_terms()
+    {
+        await using var f = await Fixture.Create();
+        var pack = new CentRecommendedBundle { Id = "mixed-cart-test", Title = "Mixed cart test", Active = true,
+            SubjectsJson = """["math","reading"]""", PlansJson = """[{"months":6,"priceRial":501,"salePriceRial":401}]""" };
+        f.Db.Add(pack);
+        var biology = await f.Db.Set<CentSubjectOffer>().FindAsync("biology");
+        biology!.PlansJson = """[{"months":1,"priceRial":100},{"months":0,"priceRial":900}]""";
+        await f.Db.SaveChangesAsync();
+        var selections = new CartSelection[] { new(pack.Id, 6, true), new("biology", 0, false) };
+        Assert.Equal("duplicate_subject", (await Assert.ThrowsAsync<CentException>(() =>
+            f.Commerce.QuoteCart(f.Owner.Id, [selections[0], new("math", 12, false)], default))).Code);
+        var quote = await f.Commerce.QuoteCart(f.Owner.Id, selections, default);
+        Assert.Equal(1301, quote.PayableRial);
+        Assert.Equal(100, quote.DiscountRial);
+        Assert.Equal(quote.PayableRial, quote.Lines.Sum(line => line.PayableRial));
+        pack.PlansJson = """[{"months":6,"priceRial":501,"salePriceRial":409}]""";
+        await f.Db.SaveChangesAsync();
+        Assert.Equal("cart_changed", (await Assert.ThrowsAsync<CentException>(() =>
+            f.Commerce.Checkout(f.Owner.Id, quote.Id, Guid.NewGuid(), false, f.Owner.Email, default))).Code);
+        quote = await f.Commerce.QuoteCart(f.Owner.Id, selections, default);
+        var response = AsJson(await f.Commerce.Checkout(f.Owner.Id, quote.Id, Guid.NewGuid(), false, f.Owner.Email, default));
+        var order = await f.Db.Orders.AsNoTracking().SingleAsync(o => o.Id == response.GetProperty("id").GetGuid());
+        Assert.Equal(1309, order.AmountRial);
+        Assert.Empty(await f.Db.Set<CentSubjectAccess>().ToListAsync());
+        pack.Active = false;
+        biology.PlansJson = "[]";
+        await f.Db.SaveChangesAsync();
+        await f.Pay(order);
+        var grants = await f.Db.Set<CentSubjectAccess>().ToListAsync();
+        Assert.Equal(3, grants.Count);
+        Assert.Null(grants.Single(grant => grant.SubjectId == "biology").ExpiresAt);
+        Assert.All(grants.Where(grant => grant.SubjectId != "biology"), grant => Assert.Equal(grant.StartsAt.AddMonths(6), grant.ExpiresAt));
+        var access = new CentAccess(f.Db);
+        Assert.True(await access.HasSubject(f.Owner.Id, "biology", default));
+        Assert.NotEmpty(await access.ReviewedSources(f.Owner.Id, CurriculumIdentity.Id("training:biology"), default));
+        biology = await f.Db.Set<CentSubjectOffer>().FindAsync("biology");
+        biology!.PlansJson = """[{"months":1,"priceRial":100}]""";
+        await f.Db.SaveChangesAsync();
+        Assert.Equal("already_owned", (await Assert.ThrowsAsync<CentException>(() =>
+            f.Commerce.QuoteCart(f.Owner.Id, [new("biology", 1, false)], default))).Code);
+    }
+
+    [Fact]
+    public async Task Existing_unsettled_orders_without_duration_still_grant_twelve_months()
+    {
+        await using var f = await Fixture.Create();
+        var order = await f.Order(["math"]);
+        var snapshot = await f.Db.Set<CentSubjectOrder>().SingleAsync();
+        snapshot.PayloadJson = snapshot.PayloadJson
+            .Replace(CentSubjectPricing.CartVersion, CentSubjectPricing.Version, StringComparison.Ordinal)
+            .Replace(CentSubjectPricing.CartTermPolicy, CentSubjectPricing.TermPolicy, StringComparison.Ordinal)
+            .Replace(",\"months\":12", "", StringComparison.Ordinal);
+        await f.Db.SaveChangesAsync();
+        await f.Pay(order);
+        var grant = await f.Db.Set<CentSubjectAccess>().SingleAsync();
+        Assert.Equal(grant.StartsAt.AddMonths(12), grant.ExpiresAt);
+    }
+
     [Fact]
     public async Task Pending_subject_orders_prevent_accidental_double_charge_and_uncertain_authorities_do_not_retry()
     {

@@ -49,7 +49,11 @@ public static class CentReviewedContent
                     if (change.Before is not null) throw new InvalidOperationException($"Missing reviewed-content target: {kind}/{change.Id}");
                     row = Activator.CreateInstance(type)!; type.GetProperty("Id")!.SetValue(row, change.Id); db.Add(row);
                 } else if (change.Before is null) {
-                    foreach (var field in change.After)
+                    var fields = row is CentDocument { SourceId: not null } document &&
+                        !await CentDocumentReplacement.UsesImportedHtml(db, document.Id, document.SourceId, ct)
+                        ? change.After.Where(f => f.Key is nameof(CentDocument.SourceId) or nameof(CentDocument.TrainingId))
+                        : change.After;
+                    foreach (var field in fields)
                         RequireEqual(type.GetProperty(field.Key)!, row, field.Value, kind, change.Id);
                     continue;
                 }

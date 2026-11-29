@@ -15,7 +15,7 @@ public sealed class CentAccess(CentDbContext db, Microsoft.Extensions.Configurat
         var now = DateTimeOffset.UtcNow;
         var releases = await (from a in db.Set<CentSubjectAccess>() join e in db.Entitlements on a.EntitlementId equals e.Id
             join c in db.Courses on a.SubjectId equals c.Code where a.UserId == user && c.TrainingId == training &&
-            a.RevokedAt == null && e.RevokedAt == null && a.StartsAt <= now && a.ExpiresAt > now select a.ContentReleaseId).Distinct().ToListAsync(ct);
+            a.RevokedAt == null && e.RevokedAt == null && a.StartsAt <= now && (a.ExpiresAt == null || a.ExpiresAt > now) select a.ContentReleaseId).Distinct().ToListAsync(ct);
         var snapshots = await db.CurriculumRevisions.AsNoTracking().Where(r => releases.Contains(r.Id)).Select(r => r.PayloadJson).ToListAsync(ct);
         var reviewed = snapshots.Select(s => System.Text.Json.JsonSerializer.Deserialize<Curriculum.CurriculumRelease>(s, Curriculum.CurriculumReleases.Json)!)
             .SelectMany(r => r.Resources).Where(r => r.Kind == "lesson" && r.ReviewStatus is "academically-reviewed" or "agent-reviewed")
@@ -29,7 +29,7 @@ public sealed class CentAccess(CentDbContext db, Microsoft.Extensions.Configurat
         var now = DateTimeOffset.UtcNow;
         return await (from a in db.Set<CentSubjectAccess>() join e in db.Entitlements on a.EntitlementId equals e.Id
             where a.UserId == userId && a.SubjectId == subjectId && a.RevokedAt == null && e.RevokedAt == null &&
-                a.StartsAt <= now && a.ExpiresAt > now select a.Id).AnyAsync(ct);
+                a.StartsAt <= now && (a.ExpiresAt == null || a.ExpiresAt > now) select a.Id).AnyAsync(ct);
     }
     public async Task<bool> HasSubscription(Guid userId, CancellationToken ct)
     {
@@ -81,9 +81,11 @@ public static class CentContentEndpoints
             var subjects = await CentSubjectCatalog.Read(db, ct);
             var ids = subjects.Select(s => s.TrainingId).ToArray();
             var trainings = await db.Trainings.AsNoTracking().Where(t => t.Published && ids.Contains(t.Id)).OrderBy(t => t.Title).ToListAsync(ct);
-            var products = await db.Products.AsNoTracking().Where(p => p.Kind == "SUBJECT" && p.Active && ids.Contains(p.TrainingId)).ToListAsync(ct);
+            var products = await db.Products.AsNoTracking().Where(p => p.Active && (p.Kind == "SUBSCRIPTION" || p.Kind == "SUBJECT" && ids.Contains(p.TrainingId))).ToListAsync(ct);
             var bundles = await db.Set<CentRecommendedBundle>().AsNoTracking().Where(b => b.Active).ToListAsync(ct);
-            return Results.Ok(new { trainings, products, subjects, bundles = bundles.Select(b => new { b.Id, b.Title, subjectIds = System.Text.Json.JsonSerializer.Deserialize<string[]>(b.SubjectsJson), b.Rationale }),
+            var packages = (await CentStorePricing.Packages(db, ct)).Where(p => p.Active &&
+                p.SubjectIds.All(id => subjects.Any(s => s.SubjectId == id && s.Available)));
+            return Results.Ok(new { trainings, products, subjects, packages, bundles = bundles.Where(b => b.PlansJson is null).Select(b => new { b.Id, b.Title, subjectIds = System.Text.Json.JsonSerializer.Deserialize<string[]>(b.SubjectsJson), b.Rationale }),
                 currency = "IRR", accessMonths = 12, basePriceRial = CentSubjectPricing.BaseRial, pricingVersion = CentSubjectPricing.Version });
         });
         var me = group.MapGroup("/me").RequireAuthorization("CentUser");
@@ -127,9 +129,13 @@ public static class CentContentEndpoints
         documents.MapGet("/{id:guid}", async (Guid id, ClaimsPrincipal p, CentDbContext db, CentAccess access, Microsoft.Extensions.Configuration.IConfiguration config, CancellationToken ct) => {
             var document = await access.RequireDocument(p.UserId(), id, ct);
             var sections = await db.Sections.AsNoTracking().Where(s => s.DocumentId == id).OrderBy(s => s.StartPage).ToListAsync(ct);
-            if (document.SourceId is not null) {
+            if (await CentDocumentReplacement.UsesImportedHtml(db, id, document.SourceId, ct)) {
                 var sourceSections = await db.SourceSections.AsNoTracking().Where(s => s.SourceId == document.SourceId).OrderBy(s => s.SortOrder).ToListAsync(ct);
                 sections = sourceSections.Select((s, i) => new CentSection { Title = s.Heading, StartPage = i + 1 }).ToList();
+            } else {
+                // The reader uses this field to select the delivery format. The
+                // stored document and its curriculum link are still intact.
+                document.SourceId = null;
             }
             var notes = await db.Notes.AsNoTracking().Where(n => n.DocumentId == id && n.UserId == p.UserId()).OrderBy(n => n.Page).ToListAsync(ct);
             var progress = await db.Progress.AsNoTracking().SingleOrDefaultAsync(x => x.UserId == p.UserId() && x.DocumentId == id, ct);
@@ -143,7 +149,8 @@ public static class CentContentEndpoints
             var doc = await access.RequireDocument(p.UserId(), id, ct);
             var secured = await CentReaderRollout.General(db, config, doc, ct);
             // Imported HTML cannot expose equivalent PDF/image pages as a bulk-delivery escape hatch.
-            CentModule.Check(!secured || doc.SourceId is null, "HTML lessons use protected section delivery.", 404);
+            CentModule.Check(!secured || !await CentDocumentReplacement.UsesImportedHtml(db, id, doc.SourceId, ct),
+                "HTML lessons use protected section delivery.", 404);
             var contentId = Curriculum.CurriculumIdentity.Id($"page:{id}:{page}");
             await using var permit = secured ? await protection.Enter(p.UserId(), http.Connection.RemoteIpAddress?.ToString() ?? "unknown", contentId, false, ct) : null;
             CentModule.Check(page >= 1 && page <= doc.PageCount, "صفحه پیدا نشد.", 404);

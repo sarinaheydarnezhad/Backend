@@ -260,10 +260,10 @@ public sealed class ReleaseTestContext(DbContextOptions<CentDbContext> options) 
     protected override void OnModelCreating(ModelBuilder b)
     {
         base.OnModelCreating(b);
-        foreach (var entity in b.Model.GetEntityTypes())
-            foreach (var property in entity.GetProperties()) {
-                if (property.ClrType == typeof(DateTimeOffset)) property.SetValueConverter(new Microsoft.EntityFrameworkCore.Storage.ValueConversion.DateTimeOffsetToBinaryConverter());
-                if (property.ClrType == typeof(DateTimeOffset?)) property.SetValueConverter(new Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<DateTimeOffset?, long?>(v => v.HasValue ? v.Value.UtcTicks : null, v => v.HasValue ? new DateTimeOffset(v.Value, TimeSpan.Zero) : null));
-            }
+        var converter = new Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<DateTimeOffset, long>(
+            value => value.UtcTicks, value => new DateTimeOffset(value, TimeSpan.Zero));
+        foreach (var property in b.Model.GetEntityTypes().SelectMany(entity => entity.GetProperties()))
+            if ((Nullable.GetUnderlyingType(property.ClrType) ?? property.ClrType) == typeof(DateTimeOffset))
+                property.SetValueConverter(converter);
     }
 }

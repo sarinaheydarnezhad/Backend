@@ -21,7 +21,9 @@ internal static class CurriculumUpgrade
                 ["cent_notes"] = ["AnchorJson TEXT NULL"],
                 ["cent_documents"] = ["SourceId TEXT NULL"],
                 ["cent_questions"] = ["TopicId TEXT NULL", "SourceSectionId TEXT NULL", "SourceExerciseId TEXT NULL", "ImportKey TEXT NULL", "Origin TEXT NOT NULL DEFAULT 'manual'", "FigureSvg TEXT NULL"],
-                ["cent_attempts"] = ["CourseCodesJson TEXT NOT NULL DEFAULT '[]'", "AssessmentMode TEXT NOT NULL DEFAULT 'overview'", "DurationMinutes INTEGER NOT NULL DEFAULT 60"]
+                ["cent_attempts"] = ["CourseCodesJson TEXT NOT NULL DEFAULT '[]'", "AssessmentMode TEXT NOT NULL DEFAULT 'overview'", "DurationMinutes INTEGER NOT NULL DEFAULT 60"],
+                ["cent_subject_offers"] = ["PlansJson TEXT NULL"],
+                ["cent_recommended_bundles"] = ["PlansJson TEXT NULL"]
             };
             foreach (var (table, columns) in additions) {
                 var present = new HashSet<string>();
@@ -40,7 +42,13 @@ internal static class CurriculumUpgrade
                         await db.Database.ExecuteSqlRawAsync(sql);
                     }
             }
-            await UpgradeProductConstraint(db, connection);
+            await UpgradeTable(db, connection, "cent_products", sql => sql.Contains("'SUBJECT'", StringComparison.Ordinal) ? sql :
+                sql.Replace("[Kind] = 'TRAINING'", "[Kind] IN ('TRAINING', 'SUBJECT')", StringComparison.Ordinal), "'SUBJECT'");
+            await UpgradeTable(db, connection, "cent_products", sql => sql.Replace("([Kind] IN ('TRAINING', 'SUBJECT') AND [TrainingId] IS NOT NULL AND [DurationDays] IS NULL) OR ([Kind] = 'SUBSCRIPTION' AND [TrainingId] IS NULL AND [DurationDays] BETWEEN 1 AND 366)", "([Kind] IN ('TRAINING', 'SUBJECT') AND [TrainingId] IS NOT NULL AND [DurationDays] IS NULL) OR ([Kind] = 'SUBSCRIPTION' AND [TrainingId] IS NULL AND [DurationDays] BETWEEN 1 AND 366) OR ([Kind] = 'EXAM_ATTEMPT' AND [TrainingId] IS NULL AND [DurationDays] IS NULL)", StringComparison.Ordinal), "'EXAM_ATTEMPT'");
+            await UpgradeTable(db, connection, "cent_subject_access", sql => sql
+                .Replace("\"ExpiresAt\" INTEGER NOT NULL", "\"ExpiresAt\" INTEGER NULL", StringComparison.Ordinal)
+                .Replace("CHECK ([ExpiresAt] > [StartsAt])", "CHECK ([ExpiresAt] IS NULL OR [ExpiresAt] > [StartsAt])", StringComparison.Ordinal),
+                "[ExpiresAt] IS NULL OR");
             var script = db.Database.GenerateCreateScript().Replace("CREATE TABLE ", "CREATE TABLE IF NOT EXISTS ")
                 .Replace("CREATE UNIQUE INDEX ", "CREATE UNIQUE INDEX IF NOT EXISTS ").Replace("CREATE INDEX ", "CREATE INDEX IF NOT EXISTS ")
                 // Keep existing blueprint identities, publication and administrator choices.
@@ -65,33 +73,37 @@ internal static class CurriculumUpgrade
         Console.WriteLine("Preview curriculum upgrade complete. Backup: " + backupPath);
     }
 
-    private static async Task UpgradeProductConstraint(CentDbContext db, SqliteConnection connection)
+    private static async Task UpgradeTable(CentDbContext db, SqliteConnection connection, string table, Func<string, string> update, string marker)
     {
         using var command = connection.CreateCommand();
         command.Transaction = (SqliteTransaction)db.Database.CurrentTransaction!.GetDbTransaction();
-        command.CommandText = "SELECT sql FROM sqlite_master WHERE type='table' AND name='cent_products'";
+        // Only fixed table names from Apply are used here.
+        command.CommandText = $"SELECT sql FROM sqlite_master WHERE type='table' AND name='{table}'";
         var original = (string?)await command.ExecuteScalarAsync();
-        if (original is null || original.Contains("'SUBJECT'", StringComparison.Ordinal)) return;
-        var widened = original.Replace("[Kind] = 'TRAINING'", "[Kind] IN ('TRAINING', 'SUBJECT')", StringComparison.Ordinal);
-        if (widened == original) throw new InvalidOperationException("Unrecognized preview product constraint; no data changed.");
-        var create = Regex.Replace(widened, "^CREATE TABLE (?:\"cent_products\"|cent_products)", "CREATE TABLE \"cent_products_upgrade\"");
-        if (create == widened) throw new InvalidOperationException("Unrecognized preview product table definition.");
+        if (original is null || original.Contains(marker, StringComparison.Ordinal)) return;
+        var widened = update(original);
+        if (!widened.Contains(marker, StringComparison.Ordinal) || (table == "cent_subject_access" && !widened.Contains("\"ExpiresAt\" INTEGER NULL", StringComparison.Ordinal)))
+            throw new InvalidOperationException($"Unrecognized preview {table} constraint; no data changed.");
+        var create = Regex.Replace(widened, $"^CREATE TABLE (?:\"{table}\"|{table})", $"CREATE TABLE \"{table}_upgrade\"");
+        if (create == widened) throw new InvalidOperationException($"Unrecognized preview {table} table definition.");
         var objects = new List<string>();
-        command.CommandText = "SELECT sql FROM sqlite_master WHERE tbl_name='cent_products' AND type IN ('index','trigger') AND sql IS NOT NULL";
+        command.CommandText = $"SELECT sql FROM sqlite_master WHERE tbl_name='{table}' AND type IN ('index','trigger') AND sql IS NOT NULL";
         using (var reader = await command.ExecuteReaderAsync())
             while (await reader.ReadAsync()) objects.Add(reader.GetString(0));
         // SELECT * also preserves extra local columns. Both directions and row count
         // are checked before replacing the old table, in the same transaction.
         await db.Database.ExecuteSqlRawAsync(create);
-        await db.Database.ExecuteSqlRawAsync("INSERT INTO cent_products_upgrade SELECT * FROM cent_products;");
-        command.CommandText = """
-            SELECT (SELECT COUNT(*) FROM cent_products) = (SELECT COUNT(*) FROM cent_products_upgrade)
-            AND NOT EXISTS (SELECT * FROM cent_products EXCEPT SELECT * FROM cent_products_upgrade)
-            AND NOT EXISTS (SELECT * FROM cent_products_upgrade EXCEPT SELECT * FROM cent_products);
+        command.CommandText = $"INSERT INTO {table}_upgrade SELECT * FROM {table};";
+        await command.ExecuteNonQueryAsync();
+        command.CommandText = $"""
+            SELECT (SELECT COUNT(*) FROM {table}) = (SELECT COUNT(*) FROM {table}_upgrade)
+            AND NOT EXISTS (SELECT * FROM {table} EXCEPT SELECT * FROM {table}_upgrade)
+            AND NOT EXISTS (SELECT * FROM {table}_upgrade EXCEPT SELECT * FROM {table});
             """;
         if (Convert.ToInt64(await command.ExecuteScalarAsync()) != 1)
-            throw new InvalidOperationException("Product copy verification failed; no data changed.");
-        await db.Database.ExecuteSqlRawAsync("DROP TABLE cent_products; ALTER TABLE cent_products_upgrade RENAME TO cent_products;");
+            throw new InvalidOperationException($"{table} copy verification failed; no data changed.");
+        command.CommandText = $"DROP TABLE {table}; ALTER TABLE {table}_upgrade RENAME TO {table};";
+        await command.ExecuteNonQueryAsync();
         foreach (var sql in objects) await db.Database.ExecuteSqlRawAsync(sql);
     }
 }

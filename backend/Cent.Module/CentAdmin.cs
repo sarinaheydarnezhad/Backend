@@ -39,6 +39,7 @@ public static class CentAdminEndpoints
                 (input.Kind == "SUBSCRIPTION" && input.TrainingId is null && input.DurationDays is >= 1 and <= 366), "نوع دسترسی معتبر نیست.");
             if (input.TrainingId is not null) CentModule.Check(await db.Trainings.AnyAsync(t => t.Id == input.TrainingId, ct), "آموزش پیدا نشد.", 404);
             var row = await db.Products.SingleOrDefaultAsync(x => x.Id == id, ct);
+            CentModule.Check(row?.Kind != Exams.CentAdminExamDrafts.PaidKind, "قیمت تک‌آزمون هنگام انتشار آزمون تعیین می‌شود.", 409);
             if (row is null) { row = new CentProduct { Id = id }; db.Products.Add(row); }
             CentModule.Check(!await db.Orders.AnyAsync(o => o.ProductId == id, ct) || (row.Kind == input.Kind && row.TrainingId == input.TrainingId),
                 "نوع محصول فروخته‌شده را عوض نکنید؛ محصول جدید بسازید.", 409);

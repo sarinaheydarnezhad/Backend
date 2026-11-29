@@ -50,7 +50,7 @@ dotnet run --project backend/Cent.Preview/Cent.Preview.csproj -- --upgrade-curri
 Stop the local preview before maintenance. The explicit development upgrade makes
 an exclusively created `.bak`, verifies its integrity and foreign keys before DDL,
 adds missing current-model tables/indexes and legacy curriculum columns, and widens
-the legacy product constraint to accept `SUBJECT`. SQLite requires a transactional
+the product constraint to accept `SUBJECT` and `EXAM_ATTEMPT`. SQLite requires a transactional
 product-table copy for that constraint: all columns/rows, custom indexes/triggers
 and references are preserved and checked before commit. The database file is never
 reset or replaced. Existing users, purchases, notes, progress and results remain.
@@ -66,8 +66,7 @@ For fake purchase/browser tests, use a **new** disposable database under
 `--prepare-subject-offers true` and `--sandbox-subject-offers true` on another
 loopback port. Fixtures are written beside that isolated database. Never use
 fixture sessions as evidence of a real provider login. Sandbox approval is refused
-for the existing preview database. Enable the optional mock-exam routes locally
-with `Cent__Exams__Enabled=true`; content activation still requires its own review.
+for the existing preview database. Preview enables the mock-exam routes by default. Official exam versions require their existing activation workflow.
 
 The Google HTTP client inherits the process/system proxy configuration. Keep
 Psiphon settings outside source and credentials out of frontend environment files.

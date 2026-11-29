@@ -769,6 +769,92 @@ END;
 COMMIT;
 GO
 
+BEGIN TRANSACTION;
+IF NOT EXISTS (
+    SELECT * FROM [cent_migrations_history]
+    WHERE [MigrationId] = N'20261129121120_StorePricing'
+)
+BEGIN
+    ALTER TABLE [cent_subject_access] DROP CONSTRAINT [CK_cent_subject_term];
+END;
+
+IF NOT EXISTS (
+    SELECT * FROM [cent_migrations_history]
+    WHERE [MigrationId] = N'20261129121120_StorePricing'
+)
+BEGIN
+    DROP INDEX [IX_cent_subject_access_UserId_SubjectId_ExpiresAt] ON [cent_subject_access];
+END;
+
+IF NOT EXISTS (
+    SELECT * FROM [cent_migrations_history]
+    WHERE [MigrationId] = N'20261129121120_StorePricing'
+)
+BEGIN
+    ALTER TABLE [cent_subject_offers] ADD [PlansJson] nvarchar(max) NULL;
+END;
+
+IF NOT EXISTS (
+    SELECT * FROM [cent_migrations_history]
+    WHERE [MigrationId] = N'20261129121120_StorePricing'
+)
+BEGIN
+    DECLARE @var nvarchar(max);
+    SELECT @var = QUOTENAME([d].[name])
+    FROM [sys].[default_constraints] [d]
+    INNER JOIN [sys].[columns] [c] ON [d].[parent_column_id] = [c].[column_id] AND [d].[parent_object_id] = [c].[object_id]
+    WHERE ([d].[parent_object_id] = OBJECT_ID(N'[cent_subject_access]') AND [c].[name] = N'ExpiresAt');
+    IF @var IS NOT NULL EXEC(N'ALTER TABLE [cent_subject_access] DROP CONSTRAINT ' + @var + ';');
+    ALTER TABLE [cent_subject_access] ALTER COLUMN [ExpiresAt] datetimeoffset NULL;
+END;
+
+IF NOT EXISTS (
+    SELECT * FROM [cent_migrations_history]
+    WHERE [MigrationId] = N'20261129121120_StorePricing'
+)
+BEGIN
+    ALTER TABLE [cent_recommended_bundles] ADD [PlansJson] nvarchar(max) NULL;
+END;
+
+IF NOT EXISTS (
+    SELECT * FROM [cent_migrations_history]
+    WHERE [MigrationId] = N'20261129121120_StorePricing'
+)
+BEGIN
+    EXEC(N'ALTER TABLE [cent_subject_access] ADD CONSTRAINT [CK_cent_subject_term] CHECK ([ExpiresAt] IS NULL OR [ExpiresAt] > [StartsAt])');
+END;
+
+IF NOT EXISTS (
+    SELECT * FROM [cent_migrations_history]
+    WHERE [MigrationId] = N'20261129121120_StorePricing'
+)
+BEGIN
+    CREATE INDEX [IX_cent_subject_access_UserId_SubjectId_ExpiresAt] ON [cent_subject_access] ([UserId], [SubjectId], [ExpiresAt]);
+END;
+
+IF NOT EXISTS (
+    SELECT * FROM [cent_migrations_history]
+    WHERE [MigrationId] = N'20261129121120_StorePricing'
+)
+BEGIN
+    INSERT INTO [cent_migrations_history] ([MigrationId], [ProductVersion])
+    VALUES (N'20261129121120_StorePricing', N'10.0.11');
+END;
+
+IF NOT EXISTS (
+    SELECT * FROM [cent_migrations_history]
+    WHERE [MigrationId] = N'20261129163000_PaidExamAttempts'
+)
+BEGIN
+    ALTER TABLE [cent_products] DROP CONSTRAINT [CK_cent_product_access];
+    EXEC(N'ALTER TABLE [cent_products] ADD CONSTRAINT [CK_cent_product_access] CHECK (([Kind] IN (''TRAINING'', ''SUBJECT'') AND [TrainingId] IS NOT NULL AND [DurationDays] IS NULL) OR ([Kind] = ''SUBSCRIPTION'' AND [TrainingId] IS NULL AND [DurationDays] BETWEEN 1 AND 366) OR ([Kind] = ''EXAM_ATTEMPT'' AND [TrainingId] IS NULL AND [DurationDays] IS NULL))');
+    INSERT INTO [cent_migrations_history] ([MigrationId], [ProductVersion])
+    VALUES (N'20261129163000_PaidExamAttempts', N'10.0.11');
+END;
+
+COMMIT;
+GO
+
 SELECT [MigrationId], [ProductVersion]
 FROM [dbo].[cent_migrations_history]
 ORDER BY [MigrationId];

@@ -15,7 +15,7 @@ internal static class CentResourceDownload
             ?? throw new CentException(404, "not_found", "منبع پیدا نشد.");
 
         http.Response.Headers.ContentSecurityPolicy = "default-src 'none'; sandbox";
-        if (document.SourceId is { } sourceId) {
+        if (document.SourceId is { } sourceId && await CentDocumentReplacement.UsesImportedHtml(db, id, sourceId, ct)) {
             var html = await db.Sources.AsNoTracking().Where(x => x.Id == sourceId).Select(x => x.OriginalHtml).SingleOrDefaultAsync(ct);
             CentModule.Check(!string.IsNullOrWhiteSpace(html), "فایل منبع در دسترس نیست.", 404, "resource_file_missing");
             await RecordDownload(db, actor, id, ct);

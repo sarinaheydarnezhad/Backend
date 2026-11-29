@@ -12,24 +12,68 @@ public interface ICentExamStore
     Task<Guid[]> History(Guid owner, Guid? before, int limit, CancellationToken ct);
     Task<Guid[]> Due(DateTimeOffset now, CancellationToken ct);
     Task<Guid?> Owner(Guid attempt, CancellationToken ct);
+    Task<bool> HasSubscription(Guid owner, CancellationToken ct) => Task.FromResult(false);
+    Task AuthorizePaidStart(Guid owner, string versionId, Guid orderId, CancellationToken ct) =>
+        throw new CentException(403, "exam_payment_required", "برای این تلاش باید هزینه آزمون را پرداخت کنید.");
 }
 
-// SQL Server ownership was established from CentDbContext and its migration history.
-// A different provider needs an independently tested locking implementation.
+// SQL Server uses row locks. SQLite preview opens an immediate serializable write transaction.
 public sealed class CentExamStore(CentDbContext db, TimeProvider clock) : ICentExamStore
 {
     public Task<CentExamVersion[]> Versions(CancellationToken ct) => db.ExamVersions.AsNoTracking().OrderBy(v => v.Id).ToArrayAsync(ct);
     public Task<CentExamContentRelease?> Release(string id, CancellationToken ct) => db.ExamContentReleases.AsNoTracking().SingleOrDefaultAsync(r => r.Id == id, ct);
-    private void RequireProvider() => CentModule.Check(db.Database.IsSqlServer(),
-        "Versioned Mock Exams require the reviewed SQL Server locking implementation.", 409, "unsupported_exam_contract");
+    private bool IsPreview => db.Database.ProviderName == "Microsoft.EntityFrameworkCore.Sqlite";
+    private void RequireProvider() => CentModule.Check(db.Database.IsSqlServer() || IsPreview,
+        "Versioned Mock Exams require SQL Server or SQLite.", 409, "unsupported_exam_contract");
+
+    internal static IQueryable<CentOrder> UnspentOrders(CentDbContext db, Guid owner, Guid productId) =>
+        db.Orders.Where(o => o.UserId == owner && o.ProductId == productId && o.Kind == CentAdminExamDrafts.PaidKind &&
+            !db.Attempts.Any(a => a.UserId == owner && a.RequestId == o.Id));
+
+    internal static Task<Guid?> ActivePaidAttempt(CentDbContext db, Guid owner, string versionId, CancellationToken ct) =>
+        (from mock in db.MockAttempts join attempt in db.Attempts on mock.AttemptId equals attempt.Id
+         where attempt.UserId == owner && mock.ExamVersionId == versionId && (mock.Status == "ACTIVE" || mock.Status == "SUBMITTING")
+         select (Guid?)mock.AttemptId).FirstOrDefaultAsync(ct);
+
+    internal async Task<object> PaidAccess(Guid owner, string versionId, CancellationToken ct)
+    {
+        var product = await FindPaidProduct(db, versionId, ct);
+        var activeAttemptId = await ActivePaidAttempt(db, owner, versionId, ct);
+        var orderId = await UnspentOrders(db, owner, product.Id).Where(o => o.Status == "PAID")
+            .OrderBy(o => o.CreatedAt).Select(o => (Guid?)o.Id).FirstOrDefaultAsync(ct);
+        return new { activeAttemptId, orderId };
+    }
+
+    internal static async Task<CentProduct> FindPaidProduct(CentDbContext db, string versionId, CancellationToken ct)
+    {
+        CentModule.Check(CentAdminExamDrafts.HasProductId(versionId),
+            "آزمون قابل خرید پیدا نشد.", 404);
+        var productId = CentAdminExamDrafts.ProductId(versionId);
+        var product = await db.Products.AsNoTracking().SingleOrDefaultAsync(p => p.Id == productId &&
+            p.Kind == CentAdminExamDrafts.PaidKind && p.Active, ct);
+        CentModule.Check(product is not null, "آزمون قابل خرید پیدا نشد.", 404);
+        return product!;
+    }
+
+    public Task<bool> HasSubscription(Guid owner, CancellationToken ct) => new CentAccess(db).HasSubscription(owner, ct);
+
+    public async Task AuthorizePaidStart(Guid owner, string versionId, Guid orderId, CancellationToken ct)
+    {
+        var productId = CentAdminExamDrafts.ProductId(versionId);
+        CentModule.Check(await UnspentOrders(db, owner, productId).AnyAsync(o => o.Id == orderId && o.Status == "PAID", ct),
+            "برای این تلاش باید هزینه آزمون را پرداخت کنید.", 403, "exam_payment_required");
+        CentModule.Check(await ActivePaidAttempt(db, owner, versionId, ct) is null,
+            "ابتدا تلاش فعلی را ادامه دهید.", 409, "exam_attempt_active");
+    }
     public async Task<T> Start<T>(Guid owner, Guid requestId,
         Func<CentExamRun?, DateTimeOffset, Task<(CentExamRun Run, T Value)>> operation, CancellationToken ct)
     {
         RequireProvider();
-        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+        await using var tx = await db.Database.BeginTransactionAsync(IsPreview ? IsolationLevel.Serializable : IsolationLevel.ReadCommitted, ct);
         // Per-owner DB lock also serializes competing first starts with the same requestId.
-        var user = await db.Users.FromSqlInterpolated($"SELECT * FROM cent_users WITH (UPDLOCK, ROWLOCK) WHERE Id = {owner}")
-            .SingleOrDefaultAsync(ct);
+        var users = IsPreview ? db.Users.Where(u => u.Id == owner) :
+            db.Users.FromSqlInterpolated($"SELECT * FROM cent_users WITH (UPDLOCK, ROWLOCK) WHERE Id = {owner}");
+        var user = await users.SingleOrDefaultAsync(ct);
         CentModule.Check(user is not null, "Owner not found.", 404, "attempt_not_found");
         var old = await db.Attempts.SingleOrDefaultAsync(a => a.UserId == owner && a.RequestId == requestId, ct);
         CentModule.Check(old is null || old.Kind == "mock", "Request identity belongs to an existing assessment.", 409, "command_conflict");
@@ -46,7 +90,7 @@ public sealed class CentExamStore(CentDbContext db, TimeProvider clock) : ICentE
     public async Task<T> Execute<T>(Guid owner, Guid id, Func<CentExamRun, DateTimeOffset, T> operation, CancellationToken ct)
     {
         RequireProvider();
-        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+        await using var tx = await db.Database.BeginTransactionAsync(IsPreview ? IsolationLevel.Serializable : IsolationLevel.ReadCommitted, ct);
         var run = await Load(owner, id, ct);
         // Decision time is read only after the database lock is owned.
         var now = clock.GetUtcNow();
@@ -79,8 +123,10 @@ public sealed class CentExamStore(CentDbContext db, TimeProvider clock) : ICentE
     private async Task<CentExamRun> Load(Guid owner, Guid id, CancellationToken ct)
     {
         // Owner predicate is in the lock query: foreign/missing IDs are indistinguishable.
-        var mock = await db.MockAttempts.FromSqlInterpolated($"SELECT m.* FROM cent_mock_attempts m WITH (UPDLOCK, ROWLOCK) INNER JOIN cent_attempts a ON a.Id = m.AttemptId WHERE m.AttemptId = {id} AND a.UserId = {owner}")
-            .SingleOrDefaultAsync(ct);
+        var mocks = IsPreview
+            ? db.MockAttempts.Where(m => m.AttemptId == id && db.Attempts.Any(a => a.Id == id && a.UserId == owner))
+            : db.MockAttempts.FromSqlInterpolated($"SELECT m.* FROM cent_mock_attempts m WITH (UPDLOCK, ROWLOCK) INNER JOIN cent_attempts a ON a.Id = m.AttemptId WHERE m.AttemptId = {id} AND a.UserId = {owner}");
+        var mock = await mocks.SingleOrDefaultAsync(ct);
         CentModule.Check(mock is not null, "Attempt not found.", 404, "attempt_not_found");
         return new CentExamRun { Mock = mock!, Attempt = await db.Attempts.SingleAsync(a => a.Id == id, ct),
             Sections = await db.AttemptSections.Where(s => s.AttemptId == id).OrderBy(s => s.Order).ToListAsync(ct),

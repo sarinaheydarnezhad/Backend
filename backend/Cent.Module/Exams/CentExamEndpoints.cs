@@ -1,7 +1,9 @@
 using System.Security.Claims;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -16,7 +18,8 @@ public static class CentExamEndpoints
     public static IServiceCollection AddCentExams(this IServiceCollection services)
     {
         services.TryAddSingleton(TimeProvider.System);
-        services.TryAddScoped<ICentExamStore, CentExamStore>();
+        services.TryAddScoped<CentExamStore>();
+        services.TryAddScoped<ICentExamStore>(sp => sp.GetRequiredService<CentExamStore>());
         services.TryAddScoped<ICentMockAdmission, ExistingCentMockAdmission>();
         services.AddScoped<CentExamService>();
         services.AddHostedService<CentExamDeadlineWorker>();
@@ -30,8 +33,14 @@ public static class CentExamEndpoints
             catch (CentException e) { return Results.Json(new { code = e.Code, message = e.Message,
                 currentState = e.Data["currentState"] }, statusCode: e.Status); }
         });
-        group.MapGet("/exam-versions", async (CentExamService s, CancellationToken ct) => Results.Ok(await s.Versions(ct)));
-        group.MapGet("/exam-versions/{versionId}/configuration", async (string versionId, CentExamService s, CancellationToken ct) => Results.Ok(await s.Configuration(versionId, ct)));
+        group.MapGet("/exam-versions", async (HttpContext http, CentExamService s, CancellationToken ct) =>
+            Results.Ok(await s.Versions(ct, await SignedInOwner(http))));
+        group.MapGet("/exam-versions/{versionId}/configuration", async (string versionId, HttpContext http, CentExamService s, CancellationToken ct) =>
+            Results.Ok(await s.Configuration(versionId, ct, await SignedInOwner(http))));
+        group.MapGet("/exam-versions/{versionId}/access", async (string versionId, ClaimsPrincipal p, [FromServices] CentExamStore store, CancellationToken ct) =>
+            Results.Ok(await store.PaidAccess(p.UserId(), versionId, ct))).RequireAuthorization("CentUser");
+        group.MapPost("/exam-versions/{versionId}/checkout", async (string versionId, ClaimsPrincipal p, [FromServices] CentPayments payments, CancellationToken ct) =>
+            Results.Ok(await payments.ExamCheckout(p.UserId(), versionId, p.FindFirstValue(ClaimTypes.Email)!, ct))).RequireAuthorization("CentUser");
         var attempts = group.MapGroup("/mock-attempts").RequireAuthorization("CentUser");
         attempts.MapPost("/", async (StartMockExam input, ClaimsPrincipal p, CentExamService s, CancellationToken ct) => {
             var response = await s.Start(p.UserId(), input, ct);
@@ -67,6 +76,7 @@ public static class CentExamEndpoints
             return await CentAdminManagement.Save(db, p, "UPDATE_EXAM_TITLE", Guid.Empty, ct);
         });
         admin.MapDelete("/{versionId}", async (string versionId, ClaimsPrincipal p, CentDbContext db, CancellationToken ct) => {
+            CentModule.Check(!CentAdminExamDrafts.IsTemplate(versionId), "ساختار آزمون از این مسیر قابل حذف نیست.", 409);
             await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct);
             var row = await db.ExamVersions.SingleOrDefaultAsync(x => x.Id == versionId, ct)
                 ?? throw new CentException(404, "not_found", "نسخه آزمون پیدا نشد.");
@@ -136,8 +146,14 @@ public static class CentExamEndpoints
         });
     }
 
+    private static async Task<Guid?> SignedInOwner(HttpContext http)
+    {
+        var session = await http.AuthenticateAsync(CentModule.Scheme);
+        return session.Succeeded ? session.Principal!.UserId() : null;
+    }
+
     private static void RequireOfficialVersion(string id) =>
-        CentModule.Check(!CentAdminExamDrafts.IsCustom(id), "پیش‌نویس آزمون دستی فقط در پنل مدیریت قابل ویرایش و مشاهده است.", 409, "exam_unavailable");
+        CentModule.Check(!CentAdminExamDrafts.IsCustom(id) && !CentAdminExamDrafts.IsTemplate(id), "برای مدیریت آزمون‌های بانک سؤال از صفحه آزمون‌ها استفاده کنید.", 409, "exam_unavailable");
 }
 
 public sealed class CentExamDeadlineWorker(IServiceScopeFactory scopes, TimeProvider clock, ILogger<CentExamDeadlineWorker> logger) : BackgroundService

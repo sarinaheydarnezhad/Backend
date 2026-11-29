@@ -12,6 +12,7 @@ public sealed class CentSubjectOffer
     public string? ReviewedBy { get; set; }
     public DateTimeOffset? ReviewedAt { get; set; }
     public bool Available { get; set; }
+    public string? PlansJson { get; set; }
 }
 public sealed class CentSubjectQuote
 {
@@ -48,7 +49,7 @@ public sealed class CentSubjectAccess
     public string SubjectId { get; set; } = "";
     public string ContentReleaseId { get; set; } = "";
     public DateTimeOffset StartsAt { get; set; }
-    public DateTimeOffset ExpiresAt { get; set; }
+    public DateTimeOffset? ExpiresAt { get; set; }
     public DateTimeOffset? RevokedAt { get; set; }
 }
 public sealed class CentRecommendedBundle
@@ -59,6 +60,7 @@ public sealed class CentRecommendedBundle
     public string Rationale { get; set; } = "";
     public string Evidence { get; set; } = "";
     public bool Active { get; set; }
+    public string? PlansJson { get; set; }
 }
 public static class CentSubjectCommerceModel
 {
@@ -90,7 +92,7 @@ public static class CentSubjectCommerceModel
             e.HasOne<CentProduct>().WithMany().HasForeignKey(x => x.ProductId).OnDelete(DeleteBehavior.NoAction);
         });
         b.Entity<CentSubjectAccess>(e => {
-            e.ToTable("cent_subject_access", t => t.HasCheckConstraint("CK_cent_subject_term", "[ExpiresAt] > [StartsAt]")); e.HasKey(x => x.Id);
+            e.ToTable("cent_subject_access", t => t.HasCheckConstraint("CK_cent_subject_term", "[ExpiresAt] IS NULL OR [ExpiresAt] > [StartsAt]")); e.HasKey(x => x.Id);
             e.Property(x => x.SubjectId).HasMaxLength(24); e.Property(x => x.ContentReleaseId).HasMaxLength(100);
             e.HasIndex(x => new { x.OrderId, x.SubjectId }).IsUnique(); e.HasIndex(x => new { x.UserId, x.SubjectId, x.ExpiresAt });
             e.HasOne<CentEntitlement>().WithMany().HasForeignKey(x => x.EntitlementId).OnDelete(DeleteBehavior.NoAction);

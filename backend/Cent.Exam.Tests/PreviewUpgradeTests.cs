@@ -76,6 +76,49 @@ public sealed class PreviewUpgradeTests
     }
 
     [Fact]
+    public async Task Store_upgrade_preserves_existing_course_access_and_allows_no_expiry()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "cent-store-upgrade-" + Guid.NewGuid().ToString("N") + ".db");
+        await using var connection = new SqliteConnection($"Data Source={path};Pooling=False");
+        await connection.OpenAsync();
+        using var db = new ReleaseTestContext(new DbContextOptionsBuilder<CentDbContext>().UseSqlite(connection).Options);
+        var schema = db.Database.GenerateCreateScript();
+        var start = schema.IndexOf("CREATE TABLE \"cent_subject_access\"", StringComparison.Ordinal);
+        var end = schema.IndexOf(';', start);
+        var accessSchema = schema[start..end].Replace("\"ExpiresAt\" INTEGER NULL", "\"ExpiresAt\" INTEGER NOT NULL", StringComparison.Ordinal)
+            .Replace("[ExpiresAt] IS NULL OR [ExpiresAt] > [StartsAt]", "[ExpiresAt] > [StartsAt]", StringComparison.Ordinal);
+        Assert.Contains("\"ExpiresAt\" INTEGER NOT NULL", accessSchema);
+        using (var command = connection.CreateCommand()) {
+            command.CommandText = schema[..start] + accessSchema + schema[end..] +
+                "ALTER TABLE cent_subject_offers DROP COLUMN PlansJson; ALTER TABLE cent_recommended_bundles DROP COLUMN PlansJson;";
+            await command.ExecuteNonQueryAsync();
+        }
+
+        var owner = new CentUser { Email = "store-upgrade@example.invalid", NormalizedEmail = "STORE-UPGRADE@EXAMPLE.INVALID" };
+        var training = new CentTraining { Title = "Course" };
+        var course = new CentCourse { Code = "biology", Title = "Biology", TrainingId = training.Id };
+        var product = new CentProduct { Kind = "SUBJECT", TrainingId = training.Id, Title = "Course", PriceRial = 100 };
+        var order = new CentOrder { UserId = owner.Id, ProductId = product.Id, RequestId = Guid.NewGuid(), Kind = "SUBJECT_ORDER", AmountRial = 100 };
+        var entitlement = new CentEntitlement { UserId = owner.Id, OrderId = order.Id, Kind = "SUBJECT_ORDER" };
+        var starts = DateTimeOffset.UtcNow.AddMonths(-1);
+        var grant = new CentSubjectAccess { UserId = owner.Id, OrderId = order.Id, EntitlementId = entitlement.Id,
+            SubjectId = course.Code, ContentReleaseId = "stored-release", StartsAt = starts, ExpiresAt = starts.AddMonths(12) };
+        db.AddRange(owner, training, course, product, order, entitlement, grant);
+        await db.SaveChangesAsync();
+
+        await CurriculumUpgrade.Apply(db, path);
+        db.ChangeTracker.Clear();
+        var preserved = await db.Set<CentSubjectAccess>().SingleAsync();
+        Assert.Equal(grant.Id, preserved.Id);
+        Assert.Equal(grant.ExpiresAt, preserved.ExpiresAt);
+        db.Add(new CentSubjectOffer { SubjectId = course.Code, ProductId = product.Id, ContentReleaseId = grant.ContentReleaseId, PlansJson = "[]" });
+        preserved.ExpiresAt = null;
+        await db.SaveChangesAsync();
+        Assert.True(await new CentAccess(db).HasSubject(owner.Id, course.Code, default));
+        Assert.Equal("[]", (await db.Set<CentSubjectOffer>().AsNoTracking().SingleAsync()).PlansJson);
+    }
+
+    [Fact]
     public async Task Unrecognized_constraint_rolls_back_and_keeps_verified_backup()
     {
         var path = Path.Combine(Path.GetTempPath(), "cent-preview-unknown-" + Guid.NewGuid().ToString("N") + ".db");

@@ -106,6 +106,31 @@ public sealed class CentGateway(HttpClient http, IConfiguration config, IHostEnv
 
 public sealed class CentPayments(CentDbContext db, CentGateway gateway)
 {
+    internal async Task<object> ExamCheckout(Guid userId, string versionId, string email, CancellationToken ct)
+    {
+        CentOrder order;
+        await using (var transaction = await db.Database.BeginTransactionAsync(ct)) {
+            await db.Users.Where(u => u.Id == userId).ExecuteUpdateAsync(u => u.SetProperty(x => x.PurchaseVersion, x => x.PurchaseVersion + 1), ct);
+            var product = await Exams.CentExamStore.FindPaidProduct(db, versionId, ct);
+            CentModule.Check(await Exams.CentExamStore.ActivePaidAttempt(db, userId, versionId, ct) is null,
+                "ابتدا تلاش فعلی را ادامه دهید.", 409, "exam_attempt_active");
+            var available = await Exams.CentExamStore.UnspentOrders(db, userId, product.Id)
+                .Where(o => o.Status == "PAID" || o.Status == "PENDING").OrderByDescending(o => o.Status == "PAID")
+                .ThenBy(o => o.CreatedAt).FirstOrDefaultAsync(ct);
+            if (available is null) {
+                gateway.CheckReady();
+                available = new CentOrder { UserId = userId, ProductId = product.Id, RequestId = Guid.NewGuid(),
+                    Title = product.Title, Kind = product.Kind, AmountRial = product.PriceRial,
+                    Provider = gateway.IsMock ? "MOCK" : gateway.Sandbox ? "SANDBOX" : "ZARINPAL" };
+                db.Orders.Add(available);
+                await db.SaveChangesAsync(ct);
+            }
+            order = available;
+            await transaction.CommitAsync(ct);
+        }
+        return await Checkout(userId, order.ProductId, order.RequestId, email, ct);
+    }
+
     public async Task<object> Checkout(Guid userId, Guid productId, Guid requestId, string email, CancellationToken ct)
     {
         CentModule.Check(requestId != Guid.Empty, "شناسه درخواست لازم است.");
@@ -175,7 +200,10 @@ public sealed class CentPayments(CentDbContext db, CentGateway gateway)
         var verified = await gateway.Verify(order, ct);
         db.PaymentEvents.Add(new CentPaymentEvent { OrderId = order.Id, Action = "VERIFY", Code = verified.Code });
         if (verified.Code is not (100 or 101) || string.IsNullOrWhiteSpace(verified.Reference) || verified.Reference == "0") {
-            if (order.Kind == "SUBJECT_ORDER") await db.Orders.Where(o => o.Id == order.Id && o.Status != "PAID").ExecuteUpdateAsync(s => s.SetProperty(o => o.Status, "FAILED"), ct);
+            if (order.Kind is "SUBJECT_ORDER" or Exams.CentAdminExamDrafts.PaidKind)
+                await db.Orders.Where(o => o.Id == order.Id && o.Status != "PAID" &&
+                    (order.Kind == "SUBJECT_ORDER" || o.Status == "PENDING"))
+                    .ExecuteUpdateAsync(s => s.SetProperty(o => o.Status, "FAILED"), ct);
             await db.SaveChangesAsync(ct); return false;
         }
         // Serialize purchases per Cent user. Grant and payment state commit atomically; retries cannot double-extend a subscription.
@@ -195,7 +223,7 @@ public sealed class CentPayments(CentDbContext db, CentGateway gateway)
         await db.Orders.Where(o => o.Id == orderId).ExecuteUpdateAsync(u => u.SetProperty(o => o.Status, "PAID")
             .SetProperty(o => o.PaidAt, now).SetProperty(o => o.Reference, verified.Reference), ct);
         if (order.Kind == "SUBJECT_ORDER") await new CentSubjectCommerce(db, gateway).Grant(order, now, ct);
-        else {
+        else if (order.Kind != Exams.CentAdminExamDrafts.PaidKind) {
             CentModule.Check(order.Kind is "TRAINING" or "SUBSCRIPTION", "نوع سفارش معتبر نیست.", 409, "order_integrity_error");
             db.Entitlements.Add(new CentEntitlement { UserId = order.UserId, OrderId = order.Id, TrainingId = order.TrainingId,
                 Kind = order.Kind, StartsAt = starts, ExpiresAt = order.Kind == "SUBSCRIPTION" ? starts.AddDays(order.DurationDays!.Value) : null });
@@ -228,7 +256,11 @@ public static class CentCommerceEndpoints
             CentModule.Check(authority.Length is > 0 and <= 100, "شناسه پرداخت معتبر نیست.");
             var order = await db.Orders.AsNoTracking().SingleOrDefaultAsync(o => o.Authority == authority, ct);
             CentModule.Check(order is not null, "سفارش پیدا نشد.", 404);
-            if (http.Request.Query["Status"] == "OK") await service.Confirm(order!.Id, ct);
+            var status = http.Request.Query["Status"].ToString();
+            if (status == "OK") await service.Confirm(order!.Id, ct);
+            else if (status == "NOK" && order!.Kind == Exams.CentAdminExamDrafts.PaidKind)
+                await db.Orders.Where(o => o.Id == order.Id && o.Status == "PENDING")
+                    .ExecuteUpdateAsync(s => s.SetProperty(o => o.Status, "CANCELLED"), ct);
             return Results.Redirect(gateway.ResultUrl(order!.Id));
         });
     }

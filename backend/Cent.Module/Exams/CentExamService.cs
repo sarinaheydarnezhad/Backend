@@ -40,25 +40,35 @@ public sealed record StartedMockExam(bool Created, object State);
 
 public sealed class CentExamService(ICentExamStore store, ICentMockAdmission admission)
 {
-    public async Task<object> Versions(CancellationToken ct)
+    public async Task<object> Versions(CancellationToken ct, Guid? owner = null)
     {
         var rows = await store.Versions(ct);
         var versions = new List<object>();
-        foreach (var v in rows.Where(v => v.Status != "DRAFT")) {
-            var d = CentExamJson.Read<ExamDefinition>(v.DefinitionJson);
+        bool? hasSubscription = null;
+        foreach (var v in rows.Where(v => v.Status is "PUBLISHED" or "ARCHIVED")) {
+            var (d, draft) = ReadDefinition(v);
+            if (draft?.SubscriptionOnly == true) {
+                hasSubscription ??= owner is { } user && await store.HasSubscription(user, ct);
+                if (hasSubscription != true) continue;
+            }
             var reason = await Unavailable(v, d, ct);
             versions.Add(new { examVersionId = v.Id, label = d.Label, d.TotalQuestions, d.TotalDurationSeconds,
+                kind = draft?.Template?.Kind, priceRial = draft?.PriceRial, discountPriceRial = draft?.DiscountPriceRial, subscriptionOnly = draft?.SubscriptionOnly,
                 status = v.Status, availableForNewStarts = reason is null, availabilityReason = reason });
         }
         return new { contractVersion = 1, versions };
     }
-    public async Task<object> Configuration(string versionId, CancellationToken ct)
+    public async Task<object> Configuration(string versionId, CancellationToken ct, Guid? owner = null)
     {
-        var v = await Version(versionId, ct); var d = CentExamJson.Read<ExamDefinition>(v.DefinitionJson);
+        var v = await Version(versionId, ct); var (d, draft) = ReadDefinition(v);
+        if (draft?.SubscriptionOnly == true)
+            CentModule.Check(owner is { } user && await store.HasSubscription(user, ct), "این آزمون در دسترس نیست.", 404, "exam_unavailable");
         var reason = await Unavailable(v, d, ct);
         return new { contractVersion = 1, examVersionId = v.Id, v.ConfigurationRevision, d.Label,
             administrationCycle = new { startDate = d.CycleStartDate, endDateInclusive = d.CycleEndDateInclusive },
-            academicYear = (string?)null, d.Sections, d.TotalQuestions, d.TotalDurationSeconds, optionCount = ExamDefinition.OptionCount,
+            academicYear = (string?)null, d.Sections, d.TotalQuestions, d.TotalDurationSeconds,
+            kind = draft?.Template?.Kind, priceRial = draft?.PriceRial, discountPriceRial = draft?.DiscountPriceRial, subscriptionOnly = draft?.SubscriptionOnly,
+            optionCount = draft is null ? (int?)ExamDefinition.OptionCount : null,
             scoring = new { policyId = d.Scoring.PolicyId, correct = CentExamScoring.Points(d.Scoring.CorrectQuarterPoints),
                 incorrect = CentExamScoring.Points(d.Scoring.IncorrectQuarterPoints), unanswered = CentExamScoring.Points(d.Scoring.UnansweredQuarterPoints) },
             d.TimingPolicyId, d.SubmissionPolicyId, d.SyllabusRevisionId, d.ContentReleaseId,
@@ -66,12 +76,20 @@ public sealed class CentExamService(ICentExamStore store, ICentMockAdmission adm
     }
     private async Task<CentExamVersion> Version(string id, CancellationToken ct)
     {
-        var row = (await store.Versions(ct)).SingleOrDefault(v => v.Id == id && v.Status != "DRAFT");
+        var row = (await store.Versions(ct)).SingleOrDefault(v => v.Id == id && v.Status is ("PUBLISHED" or "ARCHIVED"));
         CentModule.Check(row is not null, "Exam version not found.", 404, "exam_unavailable"); return row!;
     }
+    private static (ExamDefinition Definition, CentAdminExamDrafts.Draft? Draft) ReadDefinition(CentExamVersion row)
+    {
+        if (!CentAdminExamDrafts.IsCustom(row.Id)) return (CentExamJson.Read<ExamDefinition>(row.DefinitionJson), null);
+        var draft = CentExamJson.Read<CentAdminExamDrafts.Draft>(row.DefinitionJson);
+        return (CentAdminExamDrafts.Definition(row, draft), draft);
+    }
+
     private async Task<string?> Unavailable(CentExamVersion v, ExamDefinition d, CancellationToken ct)
     {
         if (v.Status != "PUBLISHED" || !v.AvailableForNewStarts) return "release_not_activated";
+        if (CentAdminExamDrafts.IsCustom(v.Id)) return null;
         if (!admission.IsConfigured || d.SubmissionPolicyId is null) return "policies_pending";
         if (d.ContentReleaseId is null || d.SyllabusRevisionId is null) return "content_pending";
         var release = await store.Release(d.ContentReleaseId, ct);
@@ -94,11 +112,19 @@ public sealed class CentExamService(ICentExamStore store, ICentMockAdmission adm
             var row = await Version(input.ExamVersionId, ct);
             CentModule.Check(row.ConfigurationRevision == input.ConfigurationRevision,
                 "Configuration changed; select a current configuration.", 409, "configuration_changed");
-            var d = CentExamJson.Read<ExamDefinition>(row.DefinitionJson);
+            var (d, draft) = ReadDefinition(row);
             CentModule.Check(row.Id == d.ExamVersionId && row.ConfigurationRevision == d.ConfigurationRevision &&
                 row.SyllabusRevisionId == d.SyllabusRevisionId && row.ContentReleaseId == d.ContentReleaseId,
                 "Definition metadata does not match its immutable payload.", 409, "exam_unavailable");
             CentModule.Check(await Unavailable(row, d, ct) is null, "Exam policies/content are not activated.", 409, "exam_unavailable");
+            if (draft is not null) {
+                if (draft.SubscriptionOnly) CentModule.Check(await store.HasSubscription(owner, ct),
+                    "برای شروع این آزمون اشتراک فعال لازم است.", 403, "exam_access_required");
+                if (draft.PriceRial > 0) await store.AuthorizePaidStart(owner, row.Id, input.RequestId, ct);
+                var bankRun = CentExamAssembly.Assemble(owner, input.RequestId, d, CentAdminExamDrafts.Manifest(d, draft),
+                    CentAdminExamDrafts.BankPolicy, now, bankExam: true);
+                return (bankRun, new StartedMockExam(true, State(bankRun, now)));
+            }
             var policyId = await admission.AuthorizeStart(owner, d, ct);
             var release = await store.Release(d.ContentReleaseId!, ct);
             var run = CentExamAssembly.Assemble(owner, input.RequestId, d,
@@ -150,7 +176,9 @@ public sealed class CentExamService(ICentExamStore store, ICentMockAdmission adm
                 questions = run.Questions.Select(row => {
                     var q = CentExamJson.Read<AssignedExamQuestion>(row.SnapshotJson);
                     return new { questionId = q.Question.QuestionId, sectionId = q.SectionId, position = row.Position + 1,
-                        sectionSubjectId = q.Question.SubjectId, q.Question.Stem, q.Question.Options, q.Question.Media,
+                        sectionSubjectId = q.Question.SubjectId, q.Question.Stem, q.Question.Options,
+                        media = rules.AdmissionPolicyId == CentAdminExamDrafts.BankPolicy ? null : q.Question.Media,
+                        figureSvg = rules.AdmissionPolicyId == CentAdminExamDrafts.BankPolicy ? q.Question.Media : null,
                         q.Question.PassageRevisionId, q.Question.GroupRevisionId,
                         selectedOptionId = row.Answer is { } answer ? q.Question.Options[answer].Id : null,
                         q.Question.CorrectOptionId, q.Question.Explanation };
@@ -170,7 +198,7 @@ public sealed class CentExamService(ICentExamStore store, ICentMockAdmission adm
         var rules = run.Rules;
         object Section(CentAttemptSection s) => new { sectionId = s.Id, s.SectionKey, s.Order, s.SubjectId,
             s.QuestionCount, s.DurationSeconds, s.State, s.ActivatedAt, s.Deadline, s.ClosedAt, s.ProcessedAt };
-        return new { contractVersion = 1, attemptId = run.Attempt.Id, run.Mock.ExamVersionId, run.Mock.ConfigurationRevision,
+        return new { contractVersion = 1, attemptId = run.Attempt.Id, label = rules.Definition.Label, run.Mock.ExamVersionId, run.Mock.ConfigurationRevision,
             rules.RulesSnapshotId, rules.Definition.ContentReleaseId, run.Mock.Status, run.Mock.Revision, serverNow = now,
             run.Mock.ActiveSectionId, activeSection = run.Sections.Where(s => s.Id == run.Mock.ActiveSectionId).Select(Section).SingleOrDefault(),
             sections = run.Sections.OrderBy(s => s.Order).Select(Section).ToArray(), run.Mock.EffectiveEndedAt,
@@ -185,12 +213,15 @@ public sealed class CentExamService(ICentExamStore store, ICentMockAdmission adm
         var groups = rules.Groups.Where(g => groupIds.Contains(g.GroupRevisionId)).ToArray();
         return new { attemptId = run.Attempt.Id, run.Mock.Revision, serverNow = now, sectionId = run.Mock.ActiveSectionId,
             activeSection = run.Mock.ActiveSectionId is null ? null : State(run, now), deadline = run.Mock.ActiveDeadline,
+            bankExam = rules.AdmissionPolicyId == CentAdminExamDrafts.BankPolicy,
             passages = rules.Passages.Where(p => groups.Any(g => g.PassageRevisionId == p.PassageRevisionId))
                 .Select(p => new { passageSnapshotId = p.PassageRevisionId, p.PassageRevisionId, p.Text, p.Media }).ToArray(),
             groups = groups.Select(g => new { g.GroupRevisionId, passageSnapshotId = g.PassageRevisionId, declaredQuestionCount = g.QuestionRevisionIds.Length }).ToArray(),
             questions = rows.Select(x => new { questionId = x.Q.Question.QuestionId, x.Q.Question.QuestionRevisionId,
                 position = x.Q.SectionPosition, x.Q.Question.GroupRevisionId, passageSnapshotId = x.Q.Question.PassageRevisionId,
-                x.Q.Question.Stem, x.Q.Question.Options, x.Q.Question.Media,
+                x.Q.Question.Stem, x.Q.Question.Options,
+                media = rules.AdmissionPolicyId == CentAdminExamDrafts.BankPolicy ? null : x.Q.Question.Media,
+                figureSvg = rules.AdmissionPolicyId == CentAdminExamDrafts.BankPolicy ? x.Q.Question.Media : null,
                 selectedOptionId = x.Row.Answer is { } a ? x.Q.Question.Options[a].Id : null }).ToArray() };
     }
 }

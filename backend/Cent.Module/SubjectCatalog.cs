@@ -6,7 +6,8 @@ namespace Cent.Module;
 public sealed record ContentCounts(int Chapters, int Topics, int Lessons, int Exercises, int Questions);
 public sealed record SubjectCatalogItem(string SubjectId, string Title, string EnglishTitle, string Description,
     Guid? TrainingId, long PriceRial, string Currency, int AccessMonths, bool Available, string Status,
-    ContentCounts Published, ContentCounts Reviewed, ContentCounts Draft, string ContentReleaseId);
+    ContentCounts Published, ContentCounts Reviewed, ContentCounts Draft, string ContentReleaseId,
+    SalePlan[] Plans, Guid? ProductId);
 
 public static class CentSubjectCatalog
 {
@@ -63,12 +64,14 @@ public static class CentSubjectCatalog
                 exercises.Count(e => allIds.Contains(e.SourceSectionId)) - published.Exercises,
                 questions.Count(q => q.Subject == subject.Code) - published.Questions);
             var available = course?.Active == true && offer is { Available: true, ReviewedAt: not null, ReviewedBy: not null } &&
-                offer.ContentReleaseId == release.Id && product is { Active: true, Kind: "SUBJECT" } && product.TrainingId == course.TrainingId && product.PriceRial == CentSubjectPricing.BaseRial && reviewed.Lessons > 0 && reviewed.Questions > 0;
+                offer.ContentReleaseId == release.Id && product is { Active: true, Kind: "SUBJECT" } && product.TrainingId == course.TrainingId && reviewed.Lessons > 0 && reviewed.Questions > 0;
+            var plans = product is null ? [] : CentStorePricing.CoursePlans(offer!.PlansJson, product.PriceRial);
+            var lowest = plans.MinBy(plan => plan.PayableRial);
             return new SubjectCatalogItem(subject.Code, Title(subject.Code),
                 subject.Code == "logic" ? "Reasoning on Texts and Data" : subject.EnglishTitle,
                 "درس‌نامه‌های فارسی و تمرین‌های انگلیسی " + Title(subject.Code) + "؛ دامنهٔ قابل خرید فقط منابع بازبینی‌شدهٔ منتشرشده است و پوشش کامل سرفصل تضمین نمی‌شود.",
-                course?.TrainingId, CentSubjectPricing.BaseRial, "IRR", 12, available,
-                available ? "reviewed-published" : course is null ? "unavailable" : "review-pending", published, reviewed, draft, release.Id);
+                course?.TrainingId, lowest?.PayableRial ?? 0, "IRR", lowest?.Months ?? 0, available,
+                available ? "reviewed-published" : course is null ? "unavailable" : "review-pending", published, reviewed, draft, release.Id, plans, product?.Id);
         }).ToArray();
     }
 

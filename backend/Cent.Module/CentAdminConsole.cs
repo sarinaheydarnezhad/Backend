@@ -123,15 +123,21 @@ public static class CentAdminConsole
                 orderby e.StartsAt descending, e.Id select new { e.Id, e.UserId, e.OrderId, e.StartsAt, e.ExpiresAt, e.RevokedAt, title = o.Title, userEmail = u.Email, userPhone = u.Phone };
             return Results.Ok(await List(query, page, size, ct));
         }).RequireAuthorization("CentAdmin:finance");
-        admin.MapGet("/products", async (CentDbContext db, CancellationToken ct) => Results.Ok(await db.Products.AsNoTracking().OrderBy(x => x.Title).Take(200).ToListAsync(ct))).RequireAuthorization("CentAdmin:finance");
+        admin.MapGet("/products", async (CentDbContext db, CancellationToken ct) => Results.Ok(await db.Products.AsNoTracking().Where(x => x.Kind != Exams.CentAdminExamDrafts.PaidKind).OrderBy(x => x.Title).Take(200).ToListAsync(ct))).RequireAuthorization("CentAdmin:finance");
         admin.MapGet("/product-options", async (CentDbContext db, CancellationToken ct) => Results.Ok(new {
-            products = await db.Products.AsNoTracking().OrderBy(x => x.Title).Take(200).ToListAsync(ct),
+            products = await db.Products.AsNoTracking().Where(x => x.Kind != Exams.CentAdminExamDrafts.PaidKind).OrderBy(x => x.Title).Take(200).ToListAsync(ct),
             trainings = await db.Trainings.AsNoTracking().OrderBy(x => x.Title).Select(x => new { x.Id, x.Title }).Take(200).ToListAsync(ct)
         })).RequireAuthorization("CentAdmin:finance");
-        admin.MapGet("/subject-offers", async (CentDbContext db, CancellationToken ct) => Results.Ok(await (
-            from offer in db.Set<CentSubjectOffer>().AsNoTracking() join course in db.Courses on offer.SubjectId equals course.Code
-            select new { offer.SubjectId, title = course.Title, offer.ContentReleaseId, offer.Available, offer.ReviewedAt, offer.ReviewedBy }
-        ).Take(6).ToListAsync(ct))).RequireAuthorization("CentAdmin:finance");
+        admin.MapGet("/subject-offers", async (CentDbContext db, CancellationToken ct) => {
+            var rows = await (from offer in db.Set<CentSubjectOffer>().AsNoTracking()
+                join course in db.Courses on offer.SubjectId equals course.Code
+                join product in db.Products on offer.ProductId equals product.Id
+                orderby course.SortOrder
+                select new { offer.SubjectId, title = course.Title, offer.ContentReleaseId, offer.Available, offer.ReviewedAt,
+                    offer.ReviewedBy, offer.PlansJson, product.PriceRial }).ToListAsync(ct);
+            return Results.Ok(rows.Select(row => new { row.SubjectId, row.title, row.ContentReleaseId, row.Available, row.ReviewedAt,
+                row.ReviewedBy, plans = CentStorePricing.CoursePlans(row.PlansJson, row.PriceRial) }));
+        }).RequireAuthorization("CentAdmin:finance");
         admin.MapGet("/training-library", async (int? page, int? size, string? search, CentDbContext db, CancellationToken ct) => {
             var q = Search(search);
             var courses = db.Trainings.AsNoTracking().Where(t => q == "" || t.Title.Contains(q) ||
@@ -153,6 +159,8 @@ public static class CentAdminConsole
         }).RequireAuthorization("CentAdmin:content");
         admin.MapGet("/resources/{id:guid}", async (Guid id, CentDbContext db, CancellationToken ct) => {
             var document = await db.Documents.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct); CentModule.Check(document is not null, "منبع پیدا نشد.", 404);
+            if (!await CentDocumentReplacement.UsesImportedHtml(db, id, document!.SourceId, ct))
+                document.SourceId = null;
             return Results.Ok(new { document, sections = await db.Sections.AsNoTracking().Where(x => x.DocumentId == id).OrderBy(x => x.StartPage).Select(x => new { x.Title, x.StartPage }).Take(200).ToListAsync(ct),
                 products = await db.Products.AsNoTracking().Where(x => x.TrainingId == document!.TrainingId).Select(x => new { x.Title, x.Kind, x.Active }).Take(50).ToListAsync(ct),
                 grantCount = await db.Entitlements.CountAsync(x => x.TrainingId == document!.TrainingId, ct) });
@@ -160,21 +168,24 @@ public static class CentAdminConsole
         admin.MapGet("/resources/{id:guid}/download", CentResourceDownload.Download).RequireAuthorization("CentAdmin:content");
         Exams.CentAdminExamDrafts.MapDrafts(admin);
         admin.MapGet("/assessments", async (int? offset, int? limit, CentDbContext db, CancellationToken ct) => {
-            var versions = await db.ExamVersions.AsNoTracking().OrderBy(x => x.Id)
+            var versions = await db.ExamVersions.AsNoTracking().Where(x => x.Status != Exams.CentAdminExamDrafts.TemplateStatus).OrderBy(x => x.Id)
                 .Skip(Math.Max(0, offset ?? 0)).Take(Math.Clamp(limit ?? 100, 1, 100)).ToListAsync(ct);
-            return Results.Ok(versions.Select(x => new { x.Id, custom = Exams.CentAdminExamDrafts.IsCustom(x.Id),
-                label = Exams.CentAdminExamDrafts.IsCustom(x.Id) ? Exams.CentExamJson.Read<Exams.CentAdminExamDrafts.Draft>(x.DefinitionJson).Label :
-                    Exams.CentExamJson.Read<Exams.ExamDefinition>(x.DefinitionJson).Label,
-                x.ConfigurationRevision, x.Status, x.AvailableForNewStarts, x.SyllabusRevisionId, x.ContentReleaseId, x.Revision }));
+            return Results.Ok(versions.Select(x => {
+                var draft = Exams.CentAdminExamDrafts.IsCustom(x.Id) ? Exams.CentExamJson.Read<Exams.CentAdminExamDrafts.Draft>(x.DefinitionJson) : null;
+                return new { x.Id, custom = draft is not null, kind = draft?.Template?.Kind,
+                    label = draft?.Label ?? Exams.CentExamJson.Read<Exams.ExamDefinition>(x.DefinitionJson).Label,
+                    x.ConfigurationRevision, x.Status, x.AvailableForNewStarts, x.SyllabusRevisionId, x.ContentReleaseId, x.Revision };
+            }));
         }).RequireAuthorization("CentAdmin:exams");
         admin.MapGet("/assessments/{id}", async (string id, CentDbContext db, CancellationToken ct) => {
-            var version = await db.ExamVersions.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct); CentModule.Check(version is not null, "نسخه آزمون پیدا نشد.", 404);
+            var version = await db.ExamVersions.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id && x.Status != Exams.CentAdminExamDrafts.TemplateStatus, ct); CentModule.Check(version is not null, "نسخه آزمون پیدا نشد.", 404);
             var draft = Exams.CentAdminExamDrafts.IsCustom(id) ? Exams.CentExamJson.Read<Exams.CentAdminExamDrafts.Draft>(version!.DefinitionJson) : null;
             return Results.Ok(new { version, draft, attempts = await db.MockAttempts.CountAsync(x => x.ExamVersionId == id, ct) });
         }).RequireAuthorization("CentAdmin:exams");
-        admin.MapGet("/question-bank", async (int? page, int? size, string? search, string? status, CentDbContext db, CancellationToken ct) => {
+        admin.MapGet("/question-bank", async (int? page, int? size, string? search, string? status, string? subject, string? kind, string? topic, CentDbContext db, CancellationToken ct) => {
             var q = Search(search); return Results.Ok(await List(db.Questions.AsNoTracking().Where(x => (q == "" || x.Text.Contains(q) || x.Topic.Contains(q)) &&
-                (status == null || status == "" || status == "published" && x.Active || status == "draft" && !x.Active)).OrderBy(x => x.Subject).ThenBy(x => x.Id)
+                (status == null || status == "" || status == "published" && x.Active || status == "draft" && !x.Active) &&
+                (subject == null || x.Subject == subject) && (kind == null || x.Kind == kind) && (topic == null || x.Topic == topic)).OrderBy(x => x.Subject).ThenBy(x => x.Id)
                 .Select(x => new { x.Id, x.Subject, x.Topic, x.TopicId, x.Difficulty, x.Text, x.OptionsJson, x.CorrectAnswer, x.Explanation, x.Kind, x.Active, managedByRelease = x.ImportKey != null }), page, size, ct));
         }).RequireAuthorization("CentAdmin:exams");
         admin.MapGet("/curriculum", async (CentDbContext db, CancellationToken ct) => Results.Ok(new {
