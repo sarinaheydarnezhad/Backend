@@ -12,14 +12,15 @@ public static class CentAdminEndpoints
 {
     public sealed record TrainingInput(string Title, string Description, bool IncludedInSubscription, bool Published);
     public sealed record ProductInput(string Title, string Kind, Guid? TrainingId, long PriceRial, int? DurationDays, bool Active);
-    public sealed record DocumentInput(Guid TrainingId, string Title, int PageCount, int SortOrder);
+    public sealed record DocumentInput(Guid TrainingId, string Title, int PageCount, int SortOrder, Guid? ReplaceDocumentId = null);
     public sealed record SectionInput(string Title, int StartPage);
-    public sealed record PublishInput(SectionInput[] Sections);
+    public sealed record PublishInput(SectionInput[] Sections, string? Title = null, int? SortOrder = null);
 
     public static void MapCentAdmin(this RouteGroupBuilder group)
     {
         group.MapContentPreview();
         var admin = group.MapGroup("/admin").RequireAuthorization("CentAdmin:content");
+        admin.MapPost("/documents/{id:guid}/replace", CentDocumentReplacement.Apply);
         admin.MapGet("/trainings", async (CentDbContext db, CancellationToken ct) => Results.Ok(new {
             trainings = await db.Trainings.AsNoTracking().OrderBy(t => t.Title).Take(200).ToListAsync(ct),
             documents = await db.Documents.AsNoTracking().OrderBy(d => d.SortOrder).Take(500).ToListAsync(ct)
@@ -49,8 +50,15 @@ public static class CentAdminEndpoints
             CentModule.Check(input.Title is { Length: > 0 and <= 200 } && input.PageCount is >= 1 and <= 200 && input.SortOrder is >= 0 and <= 10000,
                 "عنوان، تعداد صفحات (حداکثر ۲۰۰) و ترتیب درس معتبر نیست.");
             CentModule.Check(await db.Trainings.AnyAsync(t => t.Id == input.TrainingId, ct), "آموزش پیدا نشد.", 404);
+            if (input.ReplaceDocumentId is { } replacedId) {
+                var original = await CentAdminManagement.Find(db.Documents, replacedId, "درس", ct);
+                CentModule.Check(original.TrainingId == input.TrainingId, "درس به آموزش دیگری تعلق دارد.", 409);
+                await CentDocumentReplacement.CheckAllowed(db, original, ct);
+            }
             var document = new CentDocument { TrainingId = input.TrainingId, Title = input.Title.Trim(), PageCount = input.PageCount, SortOrder = input.SortOrder };
-            db.Documents.Add(document); Audit(db, p, "CREATE_DOCUMENT", document.Id); await db.SaveChangesAsync(ct);
+            db.Documents.Add(document);
+            Audit(db, p, input.ReplaceDocumentId is { } target ? CentDocumentReplacement.StageAction(target) : "CREATE_DOCUMENT", document.Id);
+            await db.SaveChangesAsync(ct);
             return Results.Ok(document);
         });
         admin.MapGet("/documents/{id:guid}/upload-state", async (Guid id, CentDbContext db, CancellationToken ct) => {
@@ -77,7 +85,7 @@ public static class CentAdminEndpoints
             var documentBytes = await db.Pages.Where(x => x.DocumentId == id).SumAsync(x => (long?)x.Image.Length, ct) ?? 0;
             CentModule.Check(documentBytes - existingBytes + bytes.LongLength <= 60L * 1024 * 1024, "مجموع صفحات این درس بیش از ۶۰ مگابایت است؛ فایل را به چند درس تقسیم کنید.", 413);
             var totalBytes = await db.Pages.SumAsync(x => (long?)x.Image.Length, ct) ?? 0;
-            var maximum = config.GetValue("Cent:MaxContentStorageBytes", 512L * 1024 * 1024);
+            var maximum = await CentAdminSettings.ContentStorageLimit(db, config, ct);
             CentModule.Check(totalBytes - existingBytes + bytes.LongLength <= maximum, "ظرفیت تعیین‌شده برای محتوای Cent تکمیل شده است. تنظیم ظرفیت را بررسی کنید.", 413);
             if (row is null) { row = new CentDocumentPage { DocumentId = id, Number = page }; db.Pages.Add(row); }
             row.Image = bytes; row.Width = width; row.Height = height; await db.SaveChangesAsync(ct);
@@ -86,6 +94,8 @@ public static class CentAdminEndpoints
         admin.MapPost("/documents/{id:guid}/publish", async (Guid id, PublishInput input, ClaimsPrincipal p, CentDbContext db, CancellationToken ct) => {
             var document = await db.Documents.SingleOrDefaultAsync(d => d.Id == id, ct);
             CentModule.Check(document is not null && !document.Published, "درس پیدا نشد یا قبلاً منتشر شده است.", 409);
+            CentModule.Check(!await db.Audit.AnyAsync(a => a.EntityId == id && a.Action.StartsWith(CentDocumentReplacement.StagePrefix), ct),
+                "این پیش‌نویس برای جایگزینی PDF یک درس موجود است.", 409, "replacement_draft");
             var complete = document!.SourceId is {} sourceId
                 ? await db.SourceSections.CountAsync(s => s.SourceId == sourceId, ct) == document.PageCount
                 : await db.Pages.CountAsync(x => x.DocumentId == id, ct) == document.PageCount;
@@ -95,16 +105,25 @@ public static class CentAdminEndpoints
                 foreach (var section in await db.SourceSections.Where(s => s.SourceId == htmlSource).ToArrayAsync(ct))
                     CentEducationalContent.Fragment(section.Html, source.ImportKey);
             }
-            CentModule.Check(input.Sections is { Length: <= 200 } && input.Sections.All(s => s.Title is { Length: > 0 and <= 200 } && s.StartPage >= 1 && s.StartPage <= document.PageCount), "فهرست بخش‌ها معتبر نیست.");
-            foreach (var section in input.Sections!) db.Sections.Add(new CentSection { DocumentId = id, Title = section.Title.Trim(), StartPage = section.StartPage });
+            if (input.Title is not null) document.Title = CentAdminManagement.Required(input.Title, 200, "عنوان درس");
+            if (input.SortOrder is { } order) {
+                CentModule.Check(order is >= 0 and <= 10000, "ترتیب نمایش باید بین ۰ و ۱۰۰۰۰ باشد.");
+                document.SortOrder = order;
+            }
+            AddSections(db, document, input.Sections);
             document.Published = true; Audit(db, p, "PUBLISH_DOCUMENT", id); await db.SaveChangesAsync(ct); return Results.Ok(document);
         });
         admin.MapDelete("/documents/{id:guid}", async (Guid id, ClaimsPrincipal p, CentDbContext db, CancellationToken ct) => {
-            var row = await db.Documents.SingleOrDefaultAsync(d => d.Id == id, ct);
-            CentModule.Check(row is not null && !row.Published, "فقط پیش‌نویس قابل حذف است.", 409);
-            await using var transaction = await db.Database.BeginTransactionAsync(ct);
+            await using var transaction = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct);
+            var row = await CentAdminManagement.Find(db.Documents, id, "منبع", ct);
+            CentAdminManagement.Block(await db.Notes.AnyAsync(x => x.DocumentId == id, ct), "یادداشت‌های دانشجویان");
+            CentAdminManagement.Block(await db.Progress.AnyAsync(x => x.DocumentId == id, ct), "پیشرفت مطالعه دانشجویان");
+            CentAdminManagement.Block(row.SourceId != null, "منبع واردشده از بسته محتوا");
+            if (row.Published) CentAdminManagement.Block(await db.Entitlements.AnyAsync(x => x.TrainingId == row.TrainingId, ct) ||
+                await db.Trainings.AnyAsync(x => x.Id == row.TrainingId && x.IncludedInSubscription && db.Entitlements.Any(e => e.Kind == "SUBSCRIPTION"), ct), "دسترسی خریداری‌شده به آموزش یا اشتراک مطالعه");
             await db.Pages.Where(x => x.DocumentId == id).ExecuteDeleteAsync(ct);
-            db.Documents.Remove(row!); Audit(db, p, "DELETE_DRAFT", id); await db.SaveChangesAsync(ct); await transaction.CommitAsync(ct);
+            await db.Sections.Where(x => x.DocumentId == id).ExecuteDeleteAsync(ct);
+            db.Documents.Remove(row); Audit(db, p, row.Published ? "DELETE_DOCUMENT" : "DELETE_DRAFT", id); await db.SaveChangesAsync(ct); await transaction.CommitAsync(ct);
             return Results.NoContent();
         });
         group.MapPost("/admin/entitlements/{id:guid}/revoke", async (Guid id, ClaimsPrincipal p, CentDbContext db, CancellationToken ct) => {
@@ -118,4 +137,11 @@ public static class CentAdminEndpoints
 
     internal static void Audit(CentDbContext db, ClaimsPrincipal p, string action, Guid entityId) =>
         db.Audit.Add(new CentAuditEvent { ActorId = p.UserId(), Action = action, EntityId = entityId });
+
+    internal static void AddSections(CentDbContext db, CentDocument document, SectionInput[]? sections)
+    {
+        CentModule.Check(sections is { Length: <= 200 } && sections.All(s => s?.Title is { Length: > 0 and <= 200 } &&
+            s.StartPage >= 1 && s.StartPage <= document.PageCount), "فهرست بخش‌ها معتبر نیست.");
+        foreach (var section in sections!) db.Sections.Add(new CentSection { DocumentId = document.Id, Title = section.Title.Trim(), StartPage = section.StartPage });
+    }
 }

@@ -22,6 +22,20 @@ namespace Cent.Module.Migrations
 
             SqlServerModelBuilderExtensions.UseIdentityColumns(modelBuilder);
 
+            modelBuilder.Entity("Cent.Module.CentAdminSetting", b =>
+                {
+                    b.Property<string>("Key")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<long>("Value")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("Key");
+
+                    b.ToTable("cent_admin_settings", (string)null);
+                });
+
             modelBuilder.Entity("Cent.Module.CentAiAnalysis", b =>
                 {
                     b.Property<Guid>("Id")
@@ -380,27 +394,6 @@ namespace Cent.Module.Migrations
                     b.HasIndex("ExpiresAt");
 
                     b.ToTable("cent_google_attempts", (string)null);
-                });
-
-            modelBuilder.Entity("Cent.Module.CentMobileIdentity", b =>
-                {
-                    b.Property<string>("Phone")
-                        .HasMaxLength(13)
-                        .IsUnicode(false)
-                        .HasColumnType("varchar(13)");
-
-                    b.Property<Guid>("UserId")
-                        .HasColumnType("uniqueidentifier");
-
-                    b.Property<DateTimeOffset>("VerifiedAt")
-                        .HasColumnType("datetimeoffset");
-
-                    b.HasKey("Phone");
-
-                    b.HasIndex("UserId")
-                        .IsUnique();
-
-                    b.ToTable("cent_mobile_identities", (string)null);
                 });
 
             modelBuilder.Entity("Cent.Module.CentNote", b =>
@@ -1326,6 +1319,14 @@ namespace Cent.Module.Migrations
                         .HasMaxLength(512)
                         .HasColumnType("nvarchar(512)");
 
+                    b.Property<string>("Phone")
+                        .HasMaxLength(13)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(13)");
+
+                    b.Property<DateTimeOffset?>("PhoneVerifiedAt")
+                        .HasColumnType("datetimeoffset");
+
                     b.Property<long>("PurchaseVersion")
                         .HasColumnType("bigint");
 
@@ -1343,7 +1344,14 @@ namespace Cent.Module.Migrations
                     b.HasIndex("NormalizedEmail")
                         .IsUnique();
 
-                    b.ToTable("cent_users", (string)null);
+                    b.HasIndex("Phone")
+                        .IsUnique()
+                        .HasFilter("[Phone] IS NOT NULL");
+
+                    b.ToTable("cent_users", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_cent_users_verified_phone", "([Phone] IS NULL AND [PhoneVerifiedAt] IS NULL) OR ([Phone] IS NOT NULL AND [PhoneVerifiedAt] IS NOT NULL)");
+                        });
                 });
 
             modelBuilder.Entity("Cent.Module.Curriculum.CentCurriculumRevision", b =>
@@ -1751,15 +1759,6 @@ namespace Cent.Module.Migrations
                         .HasForeignKey("TrainingId")
                         .OnDelete(DeleteBehavior.NoAction);
 
-                    b.HasOne("Cent.Module.CentUser", null)
-                        .WithMany()
-                        .HasForeignKey("UserId")
-                        .OnDelete(DeleteBehavior.NoAction)
-                        .IsRequired();
-                });
-
-            modelBuilder.Entity("Cent.Module.CentMobileIdentity", b =>
-                {
                     b.HasOne("Cent.Module.CentUser", null)
                         .WithMany()
                         .HasForeignKey("UserId")

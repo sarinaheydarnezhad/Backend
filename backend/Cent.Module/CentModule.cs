@@ -223,11 +223,12 @@ public static class CentAuthEndpoints
     {
         var profile = await db.Users.Where(u => u.Id == userId)
             .Select(u => new AccountProfile(u.Id, u.Name, u.Email, u.Role,
-                db.Set<CentMobileIdentity>().Where(i => i.UserId == u.Id).Select(i => i.Phone).FirstOrDefault(),
+                u.Phone,
                 u.PasswordHash != null && u.PasswordHash != ""))
             .SingleOrDefaultAsync(ct);
         return profile is null ? null : profile with { Email = PublicEmail(profile.Email) };
     }
 
-    internal static string PublicEmail(string email) => email.EndsWith("@accounts.itatest.invalid", StringComparison.OrdinalIgnoreCase) ? "" : email;
+    internal const string MobileEmailSuffix = "@accounts.itatest.invalid";
+    internal static string PublicEmail(string email) => email.EndsWith(MobileEmailSuffix, StringComparison.OrdinalIgnoreCase) ? "" : email;
 }

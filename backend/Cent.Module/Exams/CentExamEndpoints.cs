@@ -55,8 +55,32 @@ public static class CentExamEndpoints
         attempts.MapGet("/", async (Guid? cursor, int? limit, ClaimsPrincipal p, CentExamService s, CancellationToken ct) => Results.Ok(await s.History(p.UserId(), cursor, limit ?? 20, ct)));
 
         var admin = cent.MapGroup("/admin/exam-versions").RequireAuthorization("CentAdmin:exams");
+        admin.MapPut("/{versionId}", async (string versionId, CentAdminManagement.TitleInput input, ClaimsPrincipal p, CentDbContext db, CancellationToken ct) => {
+            RequireOfficialVersion(versionId);
+            var row = await db.ExamVersions.SingleOrDefaultAsync(x => x.Id == versionId, ct)
+                ?? throw new CentException(404, "not_found", "نسخه آزمون پیدا نشد.");
+            CentModule.Check(row.Status == "DRAFT", "عنوان نسخه منتشرشده یا بایگانی‌شده قابل تغییر نیست.", 409);
+            var definition = CentExamJson.Read<ExamDefinition>(row.DefinitionJson) with { Label = CentAdminManagement.Required(input.Title, 120, "عنوان آزمون") };
+            definition.Validate();
+            row.DefinitionJson = CentExamJson.Write(definition);
+            row.Revision++;
+            return await CentAdminManagement.Save(db, p, "UPDATE_EXAM_TITLE", Guid.Empty, ct);
+        });
+        admin.MapDelete("/{versionId}", async (string versionId, ClaimsPrincipal p, CentDbContext db, CancellationToken ct) => {
+            await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct);
+            var row = await db.ExamVersions.SingleOrDefaultAsync(x => x.Id == versionId, ct)
+                ?? throw new CentException(404, "not_found", "نسخه آزمون پیدا نشد.");
+            CentAdminManagement.Block(await db.MockAttempts.AnyAsync(x => x.ExamVersionId == versionId, ct), "سوابق آزمون دانشجویان");
+            CentAdminManagement.Block(row.ContentReleaseId != null || await db.ExamContentReleases.AnyAsync(x => x.ExamVersionId == versionId, ct), "نسخه محتوای آزمون");
+            CentAdminManagement.Block(row.Status != "DRAFT", "تاریخچه انتشار آزمون؛ نسخه منتشرشده را می‌توانید بایگانی کنید");
+            db.ExamVersions.Remove(row);
+            await CentAdminManagement.Save(db, p, "DELETE_EXAM_VERSION", Guid.Empty, ct);
+            await tx.CommitAsync(ct);
+            return Results.NoContent();
+        });
         admin.MapPost("/", async (ExamDefinition input, ClaimsPrincipal p, CentDbContext db, CancellationToken ct) => {
             input.Validate();
+            RequireOfficialVersion(input.ExamVersionId);
             var blueprint = input.CycleStartDate == CentExamBlueprints.Historical.CycleStartDate ? CentExamBlueprints.Historical : CentExamBlueprints.Current;
             CentModule.Check(input.CycleStartDate == blueprint.CycleStartDate && input.CycleEndDateInclusive == blueprint.CycleEndDateInclusive &&
                 input.Sections.SequenceEqual(blueprint.Sections), "Definition must preserve its official blueprint.");
@@ -73,6 +97,7 @@ public static class CentExamEndpoints
             await db.SaveChangesAsync(ct); return Results.Created($"/api/cent/v1/assessment/exam-versions/{row.Id}/configuration", new { row.Id, row.ConfigurationRevision });
         });
         admin.MapPost("/{versionId}/publish", async (string versionId, ClaimsPrincipal p, CentDbContext db, CancellationToken ct) => {
+            RequireOfficialVersion(versionId);
             var row = await db.ExamVersions.SingleOrDefaultAsync(v => v.Id == versionId, ct);
             CentModule.Check(row is not null && row.Status == "DRAFT", "Only an imported draft can be published.", 409, "exam_unavailable");
             var d = CentExamJson.Read<ExamDefinition>(row!.DefinitionJson); d.Validate();
@@ -87,6 +112,7 @@ public static class CentExamEndpoints
             await db.SaveChangesAsync(ct); return Results.Ok(new { row.Id, row.Status, row.AvailableForNewStarts });
         });
         admin.MapPost("/{versionId}/archive", async (string versionId, ClaimsPrincipal p, CentDbContext db, CancellationToken ct) => {
+            RequireOfficialVersion(versionId);
             var row = await db.ExamVersions.SingleOrDefaultAsync(v => v.Id == versionId, ct);
             CentModule.Check(row is not null, "Exam version not found.", 404);
             row!.Status = "ARCHIVED"; row.AvailableForNewStarts = false; row.Revision++;
@@ -94,6 +120,7 @@ public static class CentExamEndpoints
             await db.SaveChangesAsync(ct); return Results.Ok(new { row.Id, row.Status });
         });
         admin.MapPost("/{versionId}/activate", async (string versionId, ClaimsPrincipal p, CentDbContext db, ICentMockAdmission admission, CancellationToken ct) => {
+            RequireOfficialVersion(versionId);
             var row = await db.ExamVersions.SingleOrDefaultAsync(v => v.Id == versionId, ct);
             CentModule.Check(row is not null && row.Status == "PUBLISHED", "Only a published definition can be activated.", 409, "exam_unavailable");
             var d = CentExamJson.Read<ExamDefinition>(row!.DefinitionJson); d.Validate();
@@ -108,6 +135,9 @@ public static class CentExamEndpoints
             await db.SaveChangesAsync(ct); return Results.Ok(new { row.Id, row.AvailableForNewStarts });
         });
     }
+
+    private static void RequireOfficialVersion(string id) =>
+        CentModule.Check(!CentAdminExamDrafts.IsCustom(id), "پیش‌نویس آزمون دستی فقط در پنل مدیریت قابل ویرایش و مشاهده است.", 409, "exam_unavailable");
 }
 
 public sealed class CentExamDeadlineWorker(IServiceScopeFactory scopes, TimeProvider clock, ILogger<CentExamDeadlineWorker> logger) : BackgroundService

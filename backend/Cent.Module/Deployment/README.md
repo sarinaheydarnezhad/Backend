@@ -2,11 +2,11 @@
 
 ## Upgrade the audited production database
 
-The 25 November 2026 read-only audit found the first three Cent migrations applied, through `20261109184203_AddCentGoogleAuthentication`. Use [cent-production-upgrade.sql](../../../deploy/cent-production-upgrade.sql) to apply the six later migrations through `20261124174931_ReaderProtectionBudgets`. The script uses only Cent tables and migration history. Password sign-in and reset reuse the existing password hash column and the SMS migration schema.
+The 25 November 2026 read-only audit found the first three Cent migrations applied, through `20261109184203_AddCentGoogleAuthentication`. Use [cent-production-upgrade.sql](../../../deploy/cent-production-upgrade.sql) to apply the later migrations through `20261129060911_MoveCentMobileToUsers`. That migration copies and verifies existing phone numbers and verification timestamps in `cent_users` before dropping `cent_mobile_identities` in the same transaction.
 
 1. Back up the SQL Server database and confirm you can restore it. Production currently hosts Lerona tables in the same database.
-2. In SSMS, select the intended database, enable **Query → SQLCMD Mode**, and run the entire script. The script stops on error and requires the three baseline Cent migrations. Each pending migration runs in its own transaction and the script can be rerun after a successful or partial upgrade.
-3. Verify that `dbo.cent_migrations_history` contains all nine entries listed by the repository and ends with `20261124174931_ReaderProtectionBudgets`. Then run `powershell -NoProfile -ExecutionPolicy Bypass -File deploy/Deploy-Backend.ps1` from the backend repository root. This stages `Flashcards.Api` with its dependencies and preserves the backup-key disk mount. Deploying the repository root directly lets Liara discover utility projects such as `Lerona.SmsCheck`.
+2. Schedule a maintenance window for the schema and backend cutover. In SSMS, select the intended database, enable **Query → SQLCMD Mode**, and run the entire script. The script stops on error and requires the three baseline Cent migrations. Each pending migration runs in its own transaction and the script can be rerun after a successful or partial upgrade.
+3. Verify that `dbo.cent_migrations_history` contains all eleven entries listed by the repository and ends with `20261129060911_MoveCentMobileToUsers`. Then run `powershell -NoProfile -ExecutionPolicy Bypass -File deploy/Deploy-Backend.ps1` from the backend repository root. This stages `Flashcards.Api` with its dependencies and preserves the backup-key disk mount. The previous backend requires the legacy table. To roll back that backend after cutover, review and apply the reverse migration that copies current phone identities back into the legacy table.
 4. Keep the production Google OAuth settings until the deployed GIS sign-in has been verified.
 
 ## Earlier migration review files

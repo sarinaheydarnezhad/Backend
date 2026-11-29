@@ -28,23 +28,20 @@ public sealed partial class CentSmsAuth
         await using (var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct)) {
             await Budget("password-ip:" + Mac(key, ip), 30, 900, 0, now, ct);
             await Budget("password-phone:" + Mac(key, phone), 10, 900, 0, now, ct);
-            await db.Set<CentSmsBudget>().Where(b => b.ResetAt < now.AddDays(-1)).ExecuteDeleteAsync(ct);
             await db.SaveChangesAsync(ct);
+            await db.Set<CentSmsBudget>().Where(b => b.ResetAt < now.AddDays(-1)).ExecuteDeleteAsync(ct);
             await tx.CommitAsync(ct);
         }
 
-        var user = await (from identity in db.Set<CentMobileIdentity>().AsNoTracking()
-                          join account in db.Users.AsNoTracking() on identity.UserId equals account.Id
-                          where identity.Phone == phone
-                          select account).SingleOrDefaultAsync(ct);
+        var user = await db.Users.AsNoTracking().SingleOrDefaultAsync(u => u.Phone == phone, ct);
         var stored = string.IsNullOrEmpty(user?.PasswordHash) ? null : user.PasswordHash;
         var result = PasswordHasher.VerifyHashedPassword(user ?? new CentUser(), stored ?? DummyPasswordHash.Value, input.Password);
         if (user is null || stored is null || result == PasswordVerificationResult.Failed) throw InvalidCredentials();
 
         // Recheck the credential in the session transaction so a concurrent reset cannot revive an old password.
         await using var sessionTx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
-        var current = await db.Users.SingleAsync(u => u.Id == user.Id, ct);
-        if (current.PasswordHash != stored) throw InvalidCredentials();
+        var current = await db.Users.SingleOrDefaultAsync(u => u.Id == user.Id && u.Phone == phone, ct);
+        if (current is null || current.PasswordHash != stored) throw InvalidCredentials();
         if (result == PasswordVerificationResult.SuccessRehashNeeded)
             current.PasswordHash = PasswordHasher.HashPassword(current, input.Password);
         var session = await CentAuthEndpoints.StartSession(current, db, ct);

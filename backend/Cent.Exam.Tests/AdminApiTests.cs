@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -23,13 +24,14 @@ public sealed class AdminApiTests
         public HttpClient Client = null!;
         public Dictionary<string, (Guid Id, string Token)> Accounts = [];
         public IConfiguration Configuration = null!;
-        public static async Task<Host> Create(bool initialSuper = true)
+        public static async Task<Host> Create(bool initialSuper = true, bool examsEnabled = false)
         {
             var f = new Host(); await f.Connection.OpenAsync();
             var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" }); builder.WebHost.UseTestServer();
             builder.Configuration.AddInMemoryCollection(new Dictionary<string,string?> {
                 ["Cent:Enabled"] = "true", ["Cent:ClientBaseUrl"] = "http://localhost/cent-s", ["Cent:PublicApiBaseUrl"] = "http://localhost",
-                ["Cent:Payments:AllowDevelopmentMock"] = "true", ["Cent:BootstrapToken"] = new string('s', 64)
+                ["Cent:Payments:AllowDevelopmentMock"] = "true", ["Cent:BootstrapToken"] = new string('s', 64),
+                ["Cent:Exams:Enabled"] = examsEnabled ? "true" : "false"
             });
             f.Configuration = builder.Configuration;
             builder.Services.AddCentModule(builder.Configuration);
@@ -53,6 +55,233 @@ public sealed class AdminApiTests
         public async ValueTask DisposeAsync() { Client.Dispose(); await App.DisposeAsync(); await Connection.DisposeAsync(); }
     }
     private static async Task<JsonElement> Json(HttpResponseMessage response) { response.EnsureSuccessStatusCode(); return JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.Clone(); }
+
+    [Fact]
+    public async Task Courses_list_their_own_lessons_and_pdf_replacement_preserves_the_published_resource()
+    {
+        await using var f = await Host.Create();
+        f.As("ContentManager");
+        var training = new CentTraining { Title = "Course with lessons" };
+        var other = new CentTraining { Title = "Other course" };
+        var lesson = new CentDocument { TrainingId = training.Id, Title = "Existing PDF", PageCount = 1, SortOrder = 3, Published = true };
+        var unrelated = new CentDocument { TrainingId = other.Id, Title = "Other lesson", PageCount = 1 };
+        await f.WithDb(async db => {
+            db.AddRange(training, other, lesson, unrelated, new CentDocumentPage { DocumentId = lesson.Id, Number = 1, Image = [1] });
+            await db.SaveChangesAsync();
+        });
+        const string admin = "/api/cent/v1/admin";
+        var courses = await Json(await f.Client.GetAsync($"{admin}/training-library?search=Existing%20PDF"));
+        var course = Assert.Single(courses.GetProperty("items").EnumerateArray());
+        Assert.Equal(training.Id, course.GetProperty("id").GetGuid());
+        Assert.Equal(1, course.GetProperty("lessonCount").GetInt32());
+        var lessons = await Json(await f.Client.GetAsync($"{admin}/resources?trainingId={training.Id}"));
+        Assert.Equal(lesson.Id, Assert.Single(lessons.GetProperty("items").EnumerateArray()).GetProperty("id").GetGuid());
+
+        var draftInput = new { trainingId = training.Id, title = "Replacement", pageCount = 2, sortOrder = 8, replaceDocumentId = lesson.Id };
+        var draft = (await Json(await f.Client.PostAsJsonAsync($"{admin}/documents", draftInput))).GetProperty("id").GetGuid();
+        var replacement = new { draftId = draft, title = "Renamed PDF", sortOrder = 8, sections = new[] { new { title = "Second page", startPage = 2 } } };
+        var path = $"{admin}/documents/{lesson.Id}/replace";
+        Assert.Equal(HttpStatusCode.Conflict, (await f.Client.PostAsJsonAsync(path, replacement)).StatusCode);
+        await f.WithDb(async db => {
+            Assert.Equal(new byte[] { 1 }, (await db.Pages.SingleAsync(x => x.DocumentId == lesson.Id)).Image);
+            db.Pages.AddRange(new CentDocumentPage { DocumentId = draft, Number = 1, Image = [2] }, new CentDocumentPage { DocumentId = draft, Number = 2, Image = [3] });
+            await db.SaveChangesAsync();
+        });
+        Assert.Equal(HttpStatusCode.Conflict, (await f.Client.PostAsJsonAsync($"{admin}/documents/{draft}/publish", new { sections = Array.Empty<object>() })).StatusCode);
+        var saved = await Json(await f.Client.PostAsJsonAsync(path, replacement));
+        Assert.Equal(lesson.Id, saved.GetProperty("id").GetGuid());
+        Assert.Equal(8, saved.GetProperty("sortOrder").GetInt32());
+        Assert.Equal("Renamed PDF", saved.GetProperty("title").GetString());
+        Assert.True(saved.GetProperty("published").GetBoolean());
+        Assert.Equal(HttpStatusCode.OK, (await f.Client.PostAsJsonAsync(path, replacement)).StatusCode);
+        await f.WithDb(async db => {
+            Assert.False(await db.Documents.AnyAsync(x => x.Id == draft));
+            var pages = await db.Pages.Where(x => x.DocumentId == lesson.Id).OrderBy(x => x.Number).ToListAsync();
+            Assert.Equal(2, pages.Count);
+            Assert.Equal(new byte[] { 2 }, pages[0].Image);
+            Assert.Equal(new byte[] { 3 }, pages[1].Image);
+            Assert.Equal(2, (await db.Sections.SingleAsync(x => x.DocumentId == lesson.Id)).StartPage);
+            db.Notes.Add(new CentNote { DocumentId = lesson.Id, UserId = f.Accounts["STUDENT"].Id, Page = 1 });
+            await db.SaveChangesAsync();
+        });
+        using var blocked = await f.Client.PostAsJsonAsync($"{admin}/documents", draftInput);
+        Assert.Equal(HttpStatusCode.Conflict, blocked.StatusCode);
+        Assert.Contains("یادداشت", (await blocked.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("message").GetString());
+    }
+
+    [Fact]
+    public async Task Resource_downloads_require_content_access_and_return_original_html_or_stored_pages()
+    {
+        await using var f = await Host.Create();
+        const string html = "<!doctype html><html><body><p>محتوای آموزشی</p></body></html>";
+        byte[] first = [1, 2, 3], second = [4, 5, 6];
+        var training = new CentTraining { Title = "Training" };
+        var course = new CentCourse { Code = "math", Title = "Mathematics" };
+        var source = new CentSource { Id = Guid.NewGuid(), CourseCode = course.Code, ImportKey = "download-fixture", OriginalHtml = html };
+        var original = new CentDocument { TrainingId = training.Id, SourceId = source.Id, PageCount = 1, Published = true };
+        var upload = new CentDocument { TrainingId = training.Id, PageCount = 2, Published = true };
+        var empty = new CentDocument { TrainingId = training.Id, PageCount = 1 };
+        await f.WithDb(async db => {
+            db.AddRange(training, course, source, original, upload, empty,
+                new CentDocumentPage { DocumentId = upload.Id, Number = 2, Image = second },
+                new CentDocumentPage { DocumentId = upload.Id, Number = 1, Image = first });
+            await db.SaveChangesAsync();
+        });
+        string PathFor(Guid id) => $"/api/cent/v1/admin/resources/{id}/download";
+        f.As(null);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await f.Client.GetAsync(PathFor(original.Id))).StatusCode);
+        f.As("FinanceManager");
+        Assert.Equal(HttpStatusCode.Forbidden, (await f.Client.GetAsync(PathFor(original.Id))).StatusCode);
+        f.As("ContentManager");
+        using var imported = await f.Client.GetAsync(PathFor(original.Id));
+        Assert.Equal(HttpStatusCode.OK, imported.StatusCode);
+        Assert.Equal("attachment", imported.Content.Headers.ContentDisposition?.DispositionType);
+        Assert.Equal("text/html", imported.Content.Headers.ContentType?.MediaType);
+        Assert.True(imported.Headers.CacheControl?.NoStore);
+        Assert.Equal(html, await imported.Content.ReadAsStringAsync());
+
+        using var archived = await f.Client.GetAsync(PathFor(upload.Id));
+        Assert.Equal(HttpStatusCode.OK, archived.StatusCode);
+        Assert.Equal("attachment", archived.Content.Headers.ContentDisposition?.DispositionType);
+        Assert.Equal("application/zip", archived.Content.Headers.ContentType?.MediaType);
+        using var archive = new ZipArchive(await archived.Content.ReadAsStreamAsync());
+        Assert.Equal(new[] { "page-001.webp", "page-002.webp" }, archive.Entries.Select(x => x.FullName));
+        for (var i = 0; i < archive.Entries.Count; i++) {
+            using var page = archive.Entries[i].Open();
+            using var data = new MemoryStream();
+            await page.CopyToAsync(data);
+            Assert.Equal(i == 0 ? first : second, data.ToArray());
+        }
+        Assert.Equal(HttpStatusCode.NotFound, (await f.Client.GetAsync(PathFor(empty.Id))).StatusCode);
+        await f.WithDb(async db => Assert.Equal(2, await db.Audit.CountAsync(x => x.Action == "ADMIN_RESOURCE_DOWNLOAD")));
+    }
+
+    [Fact]
+    public async Task Admin_displays_verified_mobile_and_hides_synthetic_email_for_existing_accounts()
+    {
+        await using var f = await Host.Create();
+        const string phone = "+989123456789";
+        const string placeholder = "mobile-legacy@accounts.itatest.invalid";
+        var student = f.Accounts["STUDENT"].Id;
+        var product = new CentProduct { Kind = "SUBSCRIPTION", Title = "Plan", PriceRial = 100, DurationDays = 30 };
+        var order = new CentOrder { UserId = student, ProductId = product.Id, RequestId = Guid.NewGuid(), Kind = product.Kind, Title = product.Title, AmountRial = product.PriceRial };
+        await f.WithDb(async db => {
+            var user = await db.Users.SingleAsync(x => x.Id == student);
+            user.Email = placeholder;
+            user.NormalizedEmail = placeholder.ToUpperInvariant();
+            user.Phone = phone;
+            user.PhoneVerifiedAt = DateTimeOffset.UtcNow;
+            db.AddRange(product, order,
+                new CentEntitlement { UserId = student, OrderId = order.Id, Kind = "SUBSCRIPTION", ExpiresAt = DateTimeOffset.UtcNow.AddDays(30) });
+            await db.SaveChangesAsync();
+        });
+
+        const string admin = "/api/cent/v1/admin";
+        var localDigits = Uri.EscapeDataString("۰۹۱۲۳۴۵۶۷۸۹");
+        f.As("UserManager");
+        var users = await Json(await f.Client.GetAsync($"{admin}/users?search={localDigits}"));
+        var account = Assert.Single(users.GetProperty("items").EnumerateArray());
+        Assert.Equal(phone, account.GetProperty("phone").GetString());
+        Assert.Equal("", account.GetProperty("email").GetString());
+        Assert.True(account.GetProperty("verifiedIdentity").GetBoolean());
+        var detail = (await Json(await f.Client.GetAsync($"{admin}/users/{student}"))).GetProperty("user");
+        Assert.Equal(phone, detail.GetProperty("phone").GetString());
+        Assert.Equal("", detail.GetProperty("email").GetString());
+        var emailAccount = (await Json(await f.Client.GetAsync($"{admin}/users/{f.Accounts["SuperAdmin"].Id}"))).GetProperty("user");
+        Assert.Equal("SuperAdmin@example.invalid", emailAccount.GetProperty("email").GetString());
+        Assert.Equal(JsonValueKind.Null, emailAccount.GetProperty("phone").ValueKind);
+
+        f.As("FinanceManager");
+        foreach (var path in new[] { "orders", "subscriptions" }) {
+            var list = await Json(await f.Client.GetAsync($"{admin}/{path}?search={localDigits}"));
+            var row = Assert.Single(list.GetProperty("items").EnumerateArray());
+            Assert.Equal(phone, row.GetProperty("userPhone").GetString());
+            Assert.Equal("", row.GetProperty("userEmail").GetString());
+        }
+        var buyer = (await Json(await f.Client.GetAsync($"{admin}/orders/{order.Id}"))).GetProperty("order");
+        Assert.Equal(phone, buyer.GetProperty("userPhone").GetString());
+    }
+
+    [Fact]
+    public async Task User_and_product_deletion_identify_related_orders_and_edits_persist()
+    {
+        await using var f = await Host.Create();
+        var student = f.Accounts["STUDENT"].Id;
+        var product = new CentProduct { Title = "Subscription", Kind = "SUBSCRIPTION", DurationDays = 30, PriceRial = 100 };
+        var order = new CentOrder { UserId = student, ProductId = product.Id, Kind = product.Kind, Status = "FAILED", Title = "Original", RequestId = Guid.NewGuid(), AmountRial = 100 };
+        await f.WithDb(async db => { db.AddRange(product, order); await db.SaveChangesAsync(); });
+        const string admin = "/api/cent/v1/admin";
+        f.As("UserManager");
+        Assert.Equal(HttpStatusCode.NoContent, (await f.Client.PutAsJsonAsync($"{admin}/users/{student}", new { name = "نام تازه" })).StatusCode);
+        Assert.Equal("نام تازه", (await Json(await f.Client.GetAsync($"{admin}/users/{student}"))).GetProperty("user").GetProperty("name").GetString());
+        Assert.Equal(HttpStatusCode.Forbidden, (await f.Client.DeleteAsync($"{admin}/orders/{order.Id}")).StatusCode);
+        await Blocked($"{admin}/users/{student}", "سفارش‌های خرید");
+
+        f.As("FinanceManager");
+        await Blocked($"{admin}/products/{product.Id}", "سفارش‌ها");
+        Assert.Equal(HttpStatusCode.NoContent, (await f.Client.PutAsJsonAsync($"{admin}/orders/{order.Id}", new { title = "عنوان تازه" })).StatusCode);
+        Assert.Equal("عنوان تازه", (await Json(await f.Client.GetAsync($"{admin}/orders/{order.Id}"))).GetProperty("order").GetProperty("title").GetString());
+        Assert.Equal(HttpStatusCode.NoContent, (await f.Client.DeleteAsync($"{admin}/orders/{order.Id}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await f.Client.DeleteAsync($"{admin}/products/{product.Id}")).StatusCode);
+        f.As("UserManager");
+        Assert.Equal(HttpStatusCode.NoContent, (await f.Client.DeleteAsync($"{admin}/users/{student}")).StatusCode);
+        await f.WithDb(async db => {
+            Assert.False(await db.Users.AnyAsync(x => x.Id == student));
+            Assert.False(await db.Sessions.AnyAsync(x => x.UserId == student));
+            Assert.Contains(await db.Audit.ToListAsync(), x => x.EntityId == student && x.Action == "DELETE_USER");
+        });
+
+        async Task Blocked(string path, string relation)
+        {
+            using var response = await f.Client.DeleteAsync(path);
+            Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+            var problem = await response.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal("delete_blocked", problem.GetProperty("code").GetString());
+            Assert.Contains(relation, problem.GetProperty("message").GetString());
+        }
+    }
+
+    [Fact]
+    public async Task Resource_deletion_preserves_linked_student_notes_and_training()
+    {
+        await using var f = await Host.Create();
+        var training = new CentTraining { Title = "Training" };
+        var document = new CentDocument { Title = "Lesson", TrainingId = training.Id, PageCount = 1, Published = true };
+        var note = new CentNote { DocumentId = document.Id, UserId = f.Accounts["STUDENT"].Id, Page = 1, Body = "Student note" };
+        await f.WithDb(async db => { db.AddRange(training, document, note); await db.SaveChangesAsync(); });
+        f.As("ContentManager");
+        var path = $"/api/cent/v1/admin/resources/{document.Id}";
+        Assert.Equal(HttpStatusCode.NoContent, (await f.Client.PutAsJsonAsync(path, new { title = "Updated", sortOrder = 7 })).StatusCode);
+        Assert.Equal("Updated", (await Json(await f.Client.GetAsync(path))).GetProperty("document").GetProperty("title").GetString());
+        using var related = await f.Client.DeleteAsync($"/api/cent/v1/admin/documents/{document.Id}");
+        Assert.Equal(HttpStatusCode.Conflict, related.StatusCode);
+        Assert.Contains("یادداشت‌های دانشجویان", (await related.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("message").GetString());
+        Assert.Equal(HttpStatusCode.Conflict, (await f.Client.DeleteAsync($"/api/cent/v1/admin/trainings/{training.Id}")).StatusCode);
+        await f.WithDb(async db => Assert.True(await db.Notes.AnyAsync(x => x.Id == note.Id)));
+    }
+
+    [Fact]
+    public async Task Admin_content_setting_persists_and_delete_restores_configured_default()
+    {
+        await using var f = await Host.Create();
+        f.Configuration["Cent:MaxContentStorageBytes"] = "2097152";
+        const string settings = "/api/cent/v1/admin/settings";
+        const string storage = settings + "/content-storage";
+        var input = new { maxContentStorageBytes = 1048576 };
+        f.As("ContentManager");
+        Assert.Equal(HttpStatusCode.Forbidden, (await f.Client.PutAsJsonAsync(storage, input)).StatusCode);
+        f.As("SuperAdmin");
+        Assert.Equal(HttpStatusCode.BadRequest, (await f.Client.PutAsJsonAsync(storage, new { maxContentStorageBytes = 0 })).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await f.Client.PutAsJsonAsync(storage, input)).StatusCode);
+        var customized = await Json(await f.Client.GetAsync(settings));
+        Assert.Equal(input.maxContentStorageBytes, customized.GetProperty("maxContentStorageBytes").GetInt32());
+        Assert.True(customized.GetProperty("storageOverridden").GetBoolean());
+        Assert.Equal(HttpStatusCode.NoContent, (await f.Client.DeleteAsync(storage)).StatusCode);
+        var restored = await Json(await f.Client.GetAsync(settings));
+        Assert.Equal(2097152, restored.GetProperty("maxContentStorageBytes").GetInt32());
+        Assert.False(restored.GetProperty("storageOverridden").GetBoolean());
+        await f.WithDb(async db => Assert.Empty(await db.Set<CentAdminSetting>().ToListAsync()));
+    }
 
     [Fact]
     public async Task Every_admin_route_denies_anonymous_and_students_and_never_leaks_secrets()
@@ -90,11 +319,26 @@ public sealed class AdminApiTests
     public async Task Roles_cannot_be_self_assigned_unverified_or_silently_stale_and_changes_are_audited()
     {
         await using var f = await Host.Create(); f.As("SuperAdmin");
+        const string phone = "+989123456789";
+        await f.WithDb(async db => {
+            var actor = await db.Users.SingleAsync(u => u.Id == f.Accounts["SuperAdmin"].Id);
+            actor.Phone = phone;
+            actor.PhoneVerifiedAt = DateTimeOffset.UtcNow;
+            db.Audit.Add(new CentAuditEvent { ActorId = Guid.NewGuid(), Action = "REMOVED_ACTOR" });
+            await db.SaveChangesAsync();
+        });
         var target = f.Accounts["ContentManager"].Id;
         Assert.Equal(HttpStatusCode.Conflict, (await f.Client.PutAsJsonAsync($"/api/cent/v1/admin/users/{f.Accounts["SuperAdmin"].Id}/role", new { role = "STUDENT", confirm = true })).StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, (await f.Client.PutAsJsonAsync($"/api/cent/v1/admin/users/{f.Accounts["STUDENT"].Id}/role", new { role = "SuperAdmin", confirm = true })).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await f.Client.PutAsJsonAsync($"/api/cent/v1/admin/users/{target}/role", new { role = "FinanceManager", confirm = false })).StatusCode);
         (await f.Client.PutAsJsonAsync($"/api/cent/v1/admin/users/{target}/role", new { role = "FinanceManager", confirm = true })).EnsureSuccessStatusCode();
+        var events = (await Json(await f.Client.GetAsync("/api/cent/v1/admin/audit"))).GetProperty("items");
+        var change = Assert.Single(events.EnumerateArray(), entry => entry.GetProperty("action").GetString() == "ROLE_OK:ContentManager>FinanceManager");
+        Assert.Equal("SuperAdmin Fixture", change.GetProperty("actorName").GetString());
+        Assert.Equal(phone, change.GetProperty("actorPhone").GetString());
+        var oldEvent = Assert.Single(events.EnumerateArray(), entry => entry.GetProperty("action").GetString() == "REMOVED_ACTOR");
+        Assert.Equal(JsonValueKind.Null, oldEvent.GetProperty("actorName").ValueKind);
+        Assert.Equal(JsonValueKind.Null, oldEvent.GetProperty("actorPhone").ValueKind);
         f.As("ContentManager"); Assert.Equal(HttpStatusCode.Forbidden, (await f.Client.GetAsync("/api/cent/v1/admin/resources")).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await f.Client.GetAsync("/api/cent/v1/admin/orders")).StatusCode);
         await f.WithDb(async db => Assert.Contains(await db.Audit.ToListAsync(), a => a.ActorId == f.Accounts["SuperAdmin"].Id && a.EntityId == target && a.Action == "ROLE_OK:ContentManager>FinanceManager"));
@@ -113,7 +357,7 @@ public sealed class AdminApiTests
         await f.WithDb(async db => { Assert.Equal("SuperAdmin", (await db.Users.SingleAsync(u => u.Id == target)).Role); Assert.Single(await db.Audit.Where(a => a.Action == "BOOTSTRAP_SUPERADMIN_OK").ToListAsync()); });
     }
     [Fact]
-    public async Task Lists_are_bounded_metrics_are_persisted_and_question_publication_is_immutable()
+    public async Task Lists_are_bounded_and_metrics_are_persisted()
     {
         await using var f = await Host.Create(); f.As("SuperAdmin"); var training = new CentTraining { Title = "Resource", Published = true };
         await f.WithDb(async db => { db.Trainings.Add(training); db.Documents.Add(new() { TrainingId = training.Id, Title = "Published document", PageCount = 1, Published = true });
@@ -121,11 +365,84 @@ public sealed class AdminApiTests
         var users = await Json(await f.Client.GetAsync("/api/cent/v1/admin/users?size=1000&search=paged")); Assert.Equal(50, users.GetProperty("items").GetArrayLength()); Assert.Equal(55, users.GetProperty("total").GetInt32());
         var next = await Json(await f.Client.GetAsync("/api/cent/v1/admin/users?size=50&page=2&search=paged")); Assert.Equal(5,next.GetProperty("items").GetArrayLength());
         var overview = await Json(await f.Client.GetAsync("/api/cent/v1/admin/overview")); Assert.Equal(1,overview.GetProperty("publishedResources").GetInt32());
-        var id = Guid.NewGuid(); var input = new { subject="math", topic="Manual", topicId=(Guid?)null, difficulty="easy", text="Question", options=new[]{"A","B"}, correctAnswer=0, explanation="Explanation", kind="both", active=true };
-        (await f.Client.PutAsJsonAsync($"/api/cent/v1/admin/questions/{id}", input)).EnsureSuccessStatusCode();
-        Assert.Equal(HttpStatusCode.Conflict, (await f.Client.PutAsJsonAsync($"/api/cent/v1/admin/questions/{id}", input with { text="Changed" })).StatusCode);
         var report = await Json(await f.Client.GetAsync("/api/cent/v1/admin/reports?days=900")); Assert.Equal(90,report.GetProperty("days").GetInt32());
         await f.WithDb(async db => await db.Sessions.Where(s => s.UserId == f.Accounts["SuperAdmin"].Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.ExpiresAt, DateTimeOffset.UtcNow.AddSeconds(-1))));
         Assert.Equal(HttpStatusCode.Unauthorized,(await f.Client.GetAsync("/api/cent/v1/admin/overview")).StatusCode);
+    }
+
+    [Fact]
+    public async Task Admin_can_edit_published_manual_questions_with_three_or_more_options()
+    {
+        await using var f = await Host.Create();
+        f.As("SuperAdmin");
+        var id = Guid.NewGuid();
+        var path = $"/api/cent/v1/admin/questions/{id}";
+        var input = new { subject = "math", topic = "Manual", difficulty = "easy", text = "Question",
+            options = new[] { "A", "B", "C" }, correctAnswer = 0, explanation = "Explanation", kind = "diagnostic", active = true };
+        Assert.Equal(HttpStatusCode.BadRequest, (await f.Client.PutAsJsonAsync(path, input with { options = ["A", "B"] })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await f.Client.PutAsJsonAsync(path, input with { options = ["A", "B", " "] })).StatusCode);
+        (await f.Client.PutAsJsonAsync(path, input)).EnsureSuccessStatusCode();
+        var edited = input with { text = "Changed", options = ["A", "B", "C", "D", "E", "F", "G"], correctAnswer = 6, kind = "simulator" };
+        Assert.Equal(HttpStatusCode.BadRequest, (await f.Client.PutAsJsonAsync(path, edited with { correctAnswer = 7 })).StatusCode);
+        (await f.Client.PutAsJsonAsync(path, edited)).EnsureSuccessStatusCode();
+        var imported = new CentQuestion { Id = Guid.NewGuid(), ImportKey = "released-question", Subject = "math", Text = "Released", Active = true };
+        await f.WithDb(async db => {
+            var saved = await db.Questions.SingleAsync(q => q.Id == id);
+            Assert.Equal(edited.text, saved.Text);
+            Assert.Equal(edited.options, JsonSerializer.Deserialize<string[]>(saved.OptionsJson));
+            Assert.Equal(edited.correctAnswer, saved.CorrectAnswer);
+            Assert.Equal(edited.kind, saved.Kind);
+            db.Questions.Add(imported);
+            await db.SaveChangesAsync();
+        });
+        Assert.Equal(HttpStatusCode.Conflict, (await f.Client.PutAsJsonAsync($"/api/cent/v1/admin/questions/{imported.Id}", edited)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Admin_can_author_preview_and_update_custom_exam_drafts()
+    {
+        await using var f = await Host.Create(examsEnabled: true);
+        const string admin = "/api/cent/v1/admin";
+        const string drafts = admin + "/assessment-drafts";
+        var bank = new CentQuestion { Text = "Bank original", OptionsJson = "[\"A\",\"B\"]", CorrectAnswer = 1, Active = true };
+        await f.WithDb(async db => { db.Questions.Add(bank); await db.SaveChangesAsync(); });
+        var manual = new { id = Guid.NewGuid(), text = "Manual question", options = new[] { "A", "B", "C" }, correctAnswer = 2 };
+        var picked = new { id = Guid.NewGuid(), bankQuestionId = bank.Id };
+        var input = new { requestId = Guid.NewGuid(), label = "Custom exam", durationMinutes = 12, questions = new object[] { manual, picked } };
+        f.As("STUDENT");
+        Assert.Equal(HttpStatusCode.Forbidden, (await f.Client.PostAsJsonAsync(drafts, input)).StatusCode);
+        f.As("ExamManager");
+        var created = await Json(await f.Client.PostAsJsonAsync(drafts, input));
+        var id = created.GetProperty("id").GetString();
+        Assert.Equal(id, (await Json(await f.Client.PostAsJsonAsync(drafts, input))).GetProperty("id").GetString());
+        var detail = await Json(await f.Client.GetAsync($"{admin}/assessments/{id}"));
+        var draft = detail.GetProperty("draft");
+        Assert.Equal(12, draft.GetProperty("durationMinutes").GetInt32());
+        Assert.Equal("Manual question", draft.GetProperty("questions")[0].GetProperty("text").GetString());
+        Assert.Equal("Bank original", draft.GetProperty("questions")[1].GetProperty("text").GetString());
+        var rows = await Json(await f.Client.GetAsync($"{admin}/assessments?limit=20"));
+        Assert.Contains(rows.EnumerateArray(), row => row.GetProperty("id").GetString() == id && row.GetProperty("custom").GetBoolean());
+        await f.WithDb(async db => {
+            (await db.Questions.SingleAsync(q => q.Id == bank.Id)).Text = "Bank changed";
+            await db.SaveChangesAsync();
+        });
+        var edit = new { revision = created.GetProperty("revision").GetInt32(), label = "Updated", questions = new object[] { picked, manual with { text = "Manual updated" } } };
+        (await f.Client.PutAsJsonAsync($"{drafts}/{id}", edit)).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Conflict, (await f.Client.PutAsJsonAsync($"{drafts}/{id}", edit)).StatusCode);
+        detail = await Json(await f.Client.GetAsync($"{admin}/assessments/{id}"));
+        draft = detail.GetProperty("draft");
+        Assert.Equal("Updated", draft.GetProperty("label").GetString());
+        Assert.Equal("Bank original", draft.GetProperty("questions")[0].GetProperty("text").GetString());
+        Assert.Equal("Manual updated", draft.GetProperty("questions")[1].GetProperty("text").GetString());
+        Assert.Equal(HttpStatusCode.Conflict, (await f.Client.PostAsJsonAsync($"{admin}/exam-versions/{id}/publish", new { })).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await f.Client.PostAsJsonAsync($"{admin}/exam-versions/{id}/archive", new { })).StatusCode);
+        f.As("STUDENT");
+        Assert.Equal(HttpStatusCode.Forbidden, (await f.Client.GetAsync($"{admin}/assessments/{id}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await f.Client.GetAsync($"/api/cent/v1/assessment/exam-versions/{id}/configuration")).StatusCode);
+        f.As("ExamManager");
+        var withoutBank = input with { requestId = Guid.NewGuid(), questions = [manual] };
+        Assert.Equal(HttpStatusCode.OK, (await f.Client.PostAsJsonAsync(drafts, withoutBank)).StatusCode);
+        (await f.Client.DeleteAsync($"{drafts}/{id}")).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.NotFound, (await f.Client.GetAsync($"{admin}/assessments/{id}")).StatusCode);
     }
 }

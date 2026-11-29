@@ -15,11 +15,17 @@ public static class CentIranPhone
 {
     public static string Normalize(string? input)
     {
+        var phone = NormalizeOrNull(input);
+        CentModule.Check(phone is not null, "شماره موبایل معتبر ایران وارد کنید.", 400, "invalid_phone");
+        return phone!;
+    }
+
+    internal static string? NormalizeOrNull(string? input)
+    {
         var phone = string.Concat((input ?? "").Trim().Select(c => c is >= '۰' and <= '۹' ? (char)('0' + c - '۰') : c is >= '٠' and <= '٩' ? (char)('0' + c - '٠') : c));
         if (Regex.IsMatch(phone, "\\A09[0-9]{9}\\z")) phone = "+98" + phone[1..];
         else if (Regex.IsMatch(phone, "\\A989[0-9]{9}\\z")) phone = "+" + phone;
-        CentModule.Check(Regex.IsMatch(phone, "\\A\\+989[0-9]{9}\\z"), "شماره موبایل معتبر ایران وارد کنید.", 400, "invalid_phone");
-        return phone;
+        return Regex.IsMatch(phone, "\\A\\+989[0-9]{9}\\z") ? phone : null;
     }
 }
 
@@ -62,20 +68,22 @@ public sealed partial class CentSmsAuth(CentDbContext db, IConfiguration config,
         // Serialize durable budget reservations and supersession across instances. On contention fail closed.
         await using (var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct)) {
             if (!recovery && target is { } userId &&
-                await db.Set<CentMobileIdentity>().AnyAsync(i => i.UserId == userId, ct))
+                await db.Users.AnyAsync(u => u.Id == userId && u.Phone != null, ct))
                 throw new CentException(409, "phone_already_linked", "حساب شما از قبل شماره موبایل تأییدشده دارد.");
             await Budget("global", Setting("GlobalPerMinute", 100, 1, 1000), 60, 0, now, ct);
             await Budget("ip:" + Mac(key, ip), Setting("IpPerHour", 20, 1, 100), 3600, 0, now, ct);
             await Budget("phone:" + Mac(key, phone), Setting("PhonePerHour", 5, 1, 10), 3600, cooldown, now, ct);
-            if (recovery) target = await db.Set<CentMobileIdentity>().Where(i => i.Phone == phone)
-                .Select(i => (Guid?)i.UserId).SingleOrDefaultAsync(ct);
+            if (recovery) target = await db.Users.Where(u => u.Phone == phone)
+                .Select(u => (Guid?)u.Id).SingleOrDefaultAsync(ct);
             challenge.LinkUserId = target;
             challenge.Verifier = Proof(key, hash, phone, code, target);
             await db.Set<CentSmsChallenge>().Where(c => c.Phone == phone && !c.Consumed).ExecuteUpdateAsync(u => u.SetProperty(c => c.Consumed, true), ct);
             // Retain only a short bounded diagnostic window; never retain OTP verifiers indefinitely.
             await db.Set<CentSmsChallenge>().Where(c => c.ExpiresAt < now.AddDays(-1)).ExecuteDeleteAsync(ct);
+            db.Add(challenge);
+            await db.SaveChangesAsync(ct);
             await db.Set<CentSmsBudget>().Where(b => b.ResetAt < now.AddDays(-1)).ExecuteDeleteAsync(ct);
-            db.Add(challenge); await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
+            await tx.CommitAsync(ct);
         }
         // Delivery behaves the same for unknown numbers. Recovery still requires a pre-existing verified identity.
         try {
@@ -133,33 +141,37 @@ public sealed partial class CentSmsAuth(CentDbContext db, IConfiguration config,
         var consumeAt = clock.GetUtcNow();
         if (await db.Set<CentSmsChallenge>().Where(c => c.IdHash == hash && !c.Consumed && c.ExpiresAt > consumeAt)
             .ExecuteUpdateAsync(u => u.SetProperty(c => c.Consumed, true), ct) != 1) throw Invalid();
-        var identity = await db.Set<CentMobileIdentity>().SingleOrDefaultAsync(i => i.Phone == row.Phone, ct);
+        var owner = await db.Users.SingleOrDefaultAsync(u => u.Phone == row.Phone, ct);
         if (recovery) {
-            if (identity is null || identity.UserId != row.LinkUserId) {
+            if (owner is null || owner.Id != row.LinkUserId) {
                 await tx.CommitAsync(ct);
                 throw new CentException(409, "no_recoverable_account", "حساب تأییدشده‌ای برای بازیابی وجود ندارد. می‌توانید با کد پیامکی ثبت‌نام کنید.");
             }
-            await ResetPassword(identity.UserId, input.Password!, consumeAt, ct);
+            await ResetPassword(owner.Id, input.Password!, consumeAt, ct);
             await tx.CommitAsync(ct);
             return null;
         }
         CentUser user;
         if (target is { } userId) {
-            if (identity is not null && identity.UserId != userId || await db.Set<CentMobileIdentity>().AnyAsync(i => i.UserId == userId && i.Phone != row.Phone, ct)) throw Conflict();
-            user = await db.Users.SingleAsync(u => u.Id == userId, ct);
-        } else if (identity is not null) {
+            if (owner is not null && owner.Id != userId) throw Conflict();
+            user = owner ?? await db.Users.SingleOrDefaultAsync(u => u.Id == userId, ct) ?? throw Invalid();
+            if (user.Phone is not null && user.Phone != row.Phone) throw Conflict();
+        } else if (owner is not null) {
             if (input.Password is not null) {
                 await tx.CommitAsync(ct);
                 throw new CentException(409, "already_registered", "این شماره حساب دارد. وارد شوید یا رمز عبور را بازیابی کنید.");
             }
-            user = await db.Users.SingleAsync(u => u.Id == identity.UserId, ct);
+            user = owner;
         } else {
             user = new CentUser { Name = name ?? "کاربر ایتاتست" };
             // Keep the established required/unique email columns without pretending phone is an email identity.
-            user.Email = $"mobile-{user.Id:N}@accounts.itatest.invalid"; user.NormalizedEmail = user.Email.ToUpperInvariant(); db.Add(user);
+            user.Email = $"mobile-{user.Id:N}{CentAuthEndpoints.MobileEmailSuffix}"; user.NormalizedEmail = user.Email.ToUpperInvariant(); db.Add(user);
             if (input.Password is not null) user.PasswordHash = PasswordHasher.HashPassword(user, input.Password);
         }
-        if (identity is null) db.Add(new CentMobileIdentity { Phone = row.Phone, UserId = user.Id, VerifiedAt = now });
+        if (user.Phone is null) {
+            user.Phone = row.Phone;
+            user.PhoneVerifiedAt = consumeAt;
+        }
         var result = await CentAuthEndpoints.StartSession(user, db, ct);
         await tx.CommitAsync(ct); return result;
     }

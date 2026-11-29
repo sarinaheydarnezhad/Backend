@@ -41,6 +41,11 @@ public class CentDbContext(DbContextOptions<CentDbContext> options) : DbContext(
 
     protected override void OnModelCreating(ModelBuilder b)
     {
+        b.Entity<CentAdminSetting>(e => {
+            e.ToTable("cent_admin_settings");
+            e.HasKey(x => x.Key);
+            e.Property(x => x.Key).HasMaxLength(64);
+        });
         b.Entity<CentReaderBudget>(e => {
             e.ToTable("cent_reader_budgets"); e.HasKey(x => x.Key); e.Property(x => x.Key).HasMaxLength(96);
             e.HasIndex(x => x.UpdatedAt);
@@ -51,13 +56,17 @@ public class CentDbContext(DbContextOptions<CentDbContext> options) : DbContext(
         CentCurriculumModel.Configure(b);
         Curriculum.CurriculumReleases.Configure(b);
         b.Entity<CentUser>(e => {
-            e.ToTable("cent_users"); e.HasKey(x => x.Id);
+            e.ToTable("cent_users", table => table.HasCheckConstraint("CK_cent_users_verified_phone",
+                "([Phone] IS NULL AND [PhoneVerifiedAt] IS NULL) OR ([Phone] IS NOT NULL AND [PhoneVerifiedAt] IS NOT NULL)"));
+            e.HasKey(x => x.Id);
             e.Property(x => x.Name).HasMaxLength(120); e.Property(x => x.Email).HasMaxLength(256);
             e.Property(x => x.NormalizedEmail).HasMaxLength(256); e.Property(x => x.PasswordHash).HasMaxLength(512);
             e.Property(x => x.Role).HasMaxLength(16); e.HasIndex(x => x.NormalizedEmail).IsUnique();
             e.Property(x => x.GoogleSubject).HasMaxLength(255).IsUnicode(false);
             if (Database.IsSqlServer()) e.Property(x => x.GoogleSubject).UseCollation("Latin1_General_100_BIN2");
             e.HasIndex(x => x.GoogleSubject).IsUnique().HasFilter("[GoogleSubject] IS NOT NULL");
+            e.Property(x => x.Phone).HasMaxLength(13).IsUnicode(false);
+            e.HasIndex(x => x.Phone).IsUnique().HasFilter("[Phone] IS NOT NULL");
         });
         b.Entity<CentGoogleAttempt>(e => {
             e.ToTable("cent_google_attempts"); e.HasKey(x => x.StateHash);

@@ -3,7 +3,6 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Configuration;
 
 namespace Cent.Module;
 
@@ -17,9 +16,32 @@ public static class CentAdminConsole
         total = await query.CountAsync(ct), page = Page(page), pageSize = Size(size)
     };
     private static string Search(string? value) => (value ?? "").Trim()[..Math.Min((value ?? "").Trim().Length, 120)];
+
+    private sealed record AdminContact
+    {
+        public Guid Id { get; init; }
+        public string Name { get; init; } = "";
+        public string Email { get; init; } = "";
+        public string? Phone { get; init; }
+        public string Role { get; init; } = "";
+        public DateTimeOffset CreatedAt { get; init; }
+        public bool VerifiedIdentity { get; init; }
+    }
+
+    private static IQueryable<AdminContact> Contacts(CentDbContext db) =>
+        from user in db.Users.AsNoTracking()
+        select new AdminContact {
+            Id = user.Id, Name = user.Name, Role = user.Role, CreatedAt = user.CreatedAt,
+            Email = user.Email.ToLower().EndsWith(CentAuthEndpoints.MobileEmailSuffix) ? "" : user.Email,
+            Phone = user.Phone,
+            VerifiedIdentity = user.GoogleSubject != null || user.PhoneVerifiedAt != null
+        };
+
     public static void MapCentAdminConsole(this RouteGroupBuilder cent)
     {
         var admin = cent.MapGroup("/admin").RequireAuthorization("CentAdmin");
+        CentAdminManagement.Map(admin);
+        CentAdminSettings.Map(admin);
         admin.MapGet("/access", (ClaimsPrincipal p) => Results.Ok(new {
             role = p.FindFirstValue(ClaimTypes.Role), permissions = CentAdminSecurity.Permissions.Where(x => CentAdminSecurity.Allows(p.FindFirstValue(ClaimTypes.Role), x))
         }));
@@ -39,13 +61,14 @@ public static class CentAdminConsole
             });
         });
         admin.MapGet("/users", async (int? page, int? size, string? search, string? role, CentDbContext db, CancellationToken ct) => {
-            var q = Search(search); var query = db.Users.AsNoTracking().Where(x => q == "" || x.Name.Contains(q) || x.Email.Contains(q));
+            var q = Search(search);
+            var phone = CentIranPhone.NormalizeOrNull(q);
+            var query = Contacts(db).Where(x => q == "" || x.Name.Contains(q) || x.Email.Contains(q) || (phone != null && x.Phone == phone));
             if (!string.IsNullOrEmpty(role)) query = query.Where(x => x.Role == role);
-            return Results.Ok(await List(query.OrderByDescending(x => x.CreatedAt).ThenBy(x => x.Id)
-                .Select(x => new { x.Id, x.Name, x.Email, x.Role, x.CreatedAt, verifiedIdentity = x.GoogleSubject != null || db.Set<CentMobileIdentity>().Any(i => i.UserId == x.Id) }), page, size, ct));
+            return Results.Ok(await List(query.OrderByDescending(x => x.CreatedAt).ThenBy(x => x.Id), page, size, ct));
         }).RequireAuthorization("CentAdmin:users");
         admin.MapGet("/users/{id:guid}", async (Guid id, CentDbContext db, CancellationToken ct) => {
-            var user = await db.Users.AsNoTracking().Where(x => x.Id == id).Select(x => new { x.Id, x.Name, x.Email, x.Role, x.CreatedAt, verifiedIdentity = x.GoogleSubject != null || db.Set<CentMobileIdentity>().Any(i => i.UserId == x.Id) }).SingleOrDefaultAsync(ct);
+            var user = await Contacts(db).SingleOrDefaultAsync(x => x.Id == id, ct);
             CentModule.Check(user is not null, "کاربر پیدا نشد.", 404);
             return Results.Ok(new { user, orders = await db.Orders.CountAsync(x => x.UserId == id, ct),
                 paidOrders = await db.Orders.CountAsync(x => x.UserId == id && x.Status == "PAID", ct),
@@ -61,7 +84,8 @@ public static class CentAdminConsole
             await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct);
             var user = await db.Users.SingleOrDefaultAsync(x => x.Id == id, ct);
             CentModule.Check(user is not null, "کاربر پیدا نشد.", 404);
-            CentModule.Check(input.Role == "STUDENT" || !string.IsNullOrEmpty(user!.GoogleSubject), "برای نقش مدیریتی هویت تأییدشده لازم است.", 409);
+            CentModule.Check(input.Role == "STUDENT" || !string.IsNullOrEmpty(user!.GoogleSubject) || user.PhoneVerifiedAt != null,
+                "برای نقش مدیریتی هویت تأییدشده لازم است.", 409);
             CentModule.Check(user!.Role is not ("ADMIN" or "SuperAdmin") || input.Role == "SuperAdmin" ||
                 await db.Users.CountAsync(x => x.Role == "ADMIN" || x.Role == "SuperAdmin", ct) > 1, "آخرین مدیر ارشد قابل تنزل نیست.", 409);
             var previous = user.Role; user.Role = input.Role;
@@ -70,13 +94,16 @@ public static class CentAdminConsole
             return Results.Ok(new { user.Id, user.Role });
         }).RequireAuthorization("CentAdmin:roles");
         admin.MapGet("/orders", async (int? page, int? size, string? search, string? status, CentDbContext db, CancellationToken ct) => {
-            var q = Search(search); var query = from o in db.Orders.AsNoTracking() join u in db.Users.AsNoTracking() on o.UserId equals u.Id
-                where (q == "" || o.Title.Contains(q) || u.Email.Contains(q) || o.Reference == q) && (status == null || status == "" || o.Status == status)
-                orderby o.CreatedAt descending, o.Id select new { o.Id, o.Title, o.Kind, o.AmountRial, o.Status, o.Provider, o.Reference, o.CreatedAt, o.PaidAt, userEmail = u.Email };
+            var q = Search(search);
+            var phone = CentIranPhone.NormalizeOrNull(q);
+            var query = from o in db.Orders.AsNoTracking() join u in Contacts(db) on o.UserId equals u.Id
+                where (q == "" || o.Title.Contains(q) || u.Email.Contains(q) || o.Reference == q || (phone != null && u.Phone == phone)) && (status == null || status == "" || o.Status == status)
+                orderby o.CreatedAt descending, o.Id select new { o.Id, o.Title, o.Kind, o.AmountRial, o.Status, o.Provider, o.Reference, o.CreatedAt, o.PaidAt, userEmail = u.Email, userPhone = u.Phone };
             return Results.Ok(await List(query, page, size, ct));
         }).RequireAuthorization("CentAdmin:finance");
         admin.MapGet("/orders/{id:guid}", async (Guid id, CentDbContext db, CancellationToken ct) => {
-            var order = await db.Orders.AsNoTracking().Where(x => x.Id == id).Select(x => new { x.Id, x.UserId, x.Title, x.Kind, x.AmountRial, x.Status, x.Provider, x.Reference, x.CreatedAt, x.PaidAt, x.DurationDays, x.TrainingId }).SingleOrDefaultAsync(ct);
+            var order = await (from o in db.Orders.AsNoTracking() join u in Contacts(db) on o.UserId equals u.Id
+                where o.Id == id select new { o.Id, o.UserId, o.Title, o.Kind, o.AmountRial, o.Status, o.Provider, o.Reference, o.CreatedAt, o.PaidAt, o.DurationDays, o.TrainingId, userEmail = u.Email, userPhone = u.Phone }).SingleOrDefaultAsync(ct);
             CentModule.Check(order is not null, "سفارش پیدا نشد.", 404);
             return Results.Ok(new { order,
                 lines = await db.Set<CentSubjectOrderLine>().AsNoTracking().Where(x => x.OrderId == id).ToListAsync(ct),
@@ -88,11 +115,12 @@ public static class CentAdminConsole
         }).RequireAuthorization("CentAdmin:finance");
         admin.MapGet("/subscriptions", async (int? page, int? size, string? search, string? status, CentDbContext db, CancellationToken ct) => {
             var q = Search(search); var now = DateTimeOffset.UtcNow;
-            var query = from e in db.Entitlements.AsNoTracking() join u in db.Users on e.UserId equals u.Id join o in db.Orders on e.OrderId equals o.Id
-                where e.Kind == "SUBSCRIPTION" && (q == "" || u.Email.Contains(q) || o.Title.Contains(q)) &&
+            var phone = CentIranPhone.NormalizeOrNull(q);
+            var query = from e in db.Entitlements.AsNoTracking() join u in Contacts(db) on e.UserId equals u.Id join o in db.Orders on e.OrderId equals o.Id
+                where e.Kind == "SUBSCRIPTION" && (q == "" || u.Email.Contains(q) || o.Title.Contains(q) || (phone != null && u.Phone == phone)) &&
                     (status == null || status == "" || status == "active" && e.RevokedAt == null && e.StartsAt <= now && e.ExpiresAt > now ||
                     status == "expired" && e.RevokedAt == null && e.ExpiresAt <= now || status == "revoked" && e.RevokedAt != null || status == "upcoming" && e.RevokedAt == null && e.StartsAt > now)
-                orderby e.StartsAt descending, e.Id select new { e.Id, e.UserId, e.OrderId, e.StartsAt, e.ExpiresAt, e.RevokedAt, title = o.Title, userEmail = u.Email };
+                orderby e.StartsAt descending, e.Id select new { e.Id, e.UserId, e.OrderId, e.StartsAt, e.ExpiresAt, e.RevokedAt, title = o.Title, userEmail = u.Email, userPhone = u.Phone };
             return Results.Ok(await List(query, page, size, ct));
         }).RequireAuthorization("CentAdmin:finance");
         admin.MapGet("/products", async (CentDbContext db, CancellationToken ct) => Results.Ok(await db.Products.AsNoTracking().OrderBy(x => x.Title).Take(200).ToListAsync(ct))).RequireAuthorization("CentAdmin:finance");
@@ -104,10 +132,24 @@ public static class CentAdminConsole
             from offer in db.Set<CentSubjectOffer>().AsNoTracking() join course in db.Courses on offer.SubjectId equals course.Code
             select new { offer.SubjectId, title = course.Title, offer.ContentReleaseId, offer.Available, offer.ReviewedAt, offer.ReviewedBy }
         ).Take(6).ToListAsync(ct))).RequireAuthorization("CentAdmin:finance");
-        admin.MapGet("/resources", async (int? page, int? size, string? search, string? status, CentDbContext db, CancellationToken ct) => {
-            var q = Search(search); return Results.Ok(await List(db.Documents.AsNoTracking().Where(x => (q == "" || x.Title.Contains(q)) &&
-                (status == null || status == "" || status == "published" && x.Published || status == "draft" && !x.Published))
-                .OrderByDescending(x => x.CreatedAt).ThenBy(x => x.Id).Select(x => new { x.Id, x.Title, x.TrainingId, x.PageCount, x.Published, x.SourceId }), page, size, ct));
+        admin.MapGet("/training-library", async (int? page, int? size, string? search, CentDbContext db, CancellationToken ct) => {
+            var q = Search(search);
+            var courses = db.Trainings.AsNoTracking().Where(t => q == "" || t.Title.Contains(q) ||
+                db.Documents.Any(d => d.TrainingId == t.Id && d.Title.Contains(q)));
+            return Results.Ok(await List(courses.OrderBy(t => t.Title).ThenBy(t => t.Id).Select(t => new {
+                t.Id, t.Title, t.Description, t.IncludedInSubscription, t.Published,
+                lessonCount = db.Documents.Count(d => d.TrainingId == t.Id),
+                lastOrder = db.Documents.Where(d => d.TrainingId == t.Id).Max(d => (int?)d.SortOrder)
+            }), page, size, ct));
+        }).RequireAuthorization("CentAdmin:content");
+        admin.MapGet("/resources", async (int? page, int? size, string? search, string? status, Guid? trainingId, CentDbContext db, CancellationToken ct) => {
+            var q = Search(search);
+            var rows = db.Documents.AsNoTracking().Where(x => (trainingId == null || x.TrainingId == trainingId) &&
+                (q == "" || x.Title.Contains(q)) &&
+                (status == null || status == "" || status == "published" && x.Published || status == "draft" && !x.Published));
+            var ordered = trainingId == null ? rows.OrderByDescending(x => x.CreatedAt) : rows.OrderBy(x => x.SortOrder);
+            return Results.Ok(await List(ordered.ThenBy(x => x.Id).Select(x => new { x.Id, x.Title, x.TrainingId, x.SortOrder, x.PageCount,
+                x.Published, x.SourceId, replacementDraft = !x.Published && db.Audit.Any(a => a.EntityId == x.Id && a.Action.StartsWith(CentDocumentReplacement.StagePrefix)) }), page, size, ct));
         }).RequireAuthorization("CentAdmin:content");
         admin.MapGet("/resources/{id:guid}", async (Guid id, CentDbContext db, CancellationToken ct) => {
             var document = await db.Documents.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct); CentModule.Check(document is not null, "منبع پیدا نشد.", 404);
@@ -115,11 +157,20 @@ public static class CentAdminConsole
                 products = await db.Products.AsNoTracking().Where(x => x.TrainingId == document!.TrainingId).Select(x => new { x.Title, x.Kind, x.Active }).Take(50).ToListAsync(ct),
                 grantCount = await db.Entitlements.CountAsync(x => x.TrainingId == document!.TrainingId, ct) });
         }).RequireAuthorization("CentAdmin:content");
-        admin.MapGet("/assessments", async (CentDbContext db, CancellationToken ct) => Results.Ok(await db.ExamVersions.AsNoTracking().OrderBy(x => x.Id)
-            .Select(x => new { x.Id, x.ConfigurationRevision, x.Status, x.AvailableForNewStarts, x.SyllabusRevisionId, x.ContentReleaseId, x.Revision }).Take(100).ToListAsync(ct))).RequireAuthorization("CentAdmin:exams");
+        admin.MapGet("/resources/{id:guid}/download", CentResourceDownload.Download).RequireAuthorization("CentAdmin:content");
+        Exams.CentAdminExamDrafts.MapDrafts(admin);
+        admin.MapGet("/assessments", async (int? offset, int? limit, CentDbContext db, CancellationToken ct) => {
+            var versions = await db.ExamVersions.AsNoTracking().OrderBy(x => x.Id)
+                .Skip(Math.Max(0, offset ?? 0)).Take(Math.Clamp(limit ?? 100, 1, 100)).ToListAsync(ct);
+            return Results.Ok(versions.Select(x => new { x.Id, custom = Exams.CentAdminExamDrafts.IsCustom(x.Id),
+                label = Exams.CentAdminExamDrafts.IsCustom(x.Id) ? Exams.CentExamJson.Read<Exams.CentAdminExamDrafts.Draft>(x.DefinitionJson).Label :
+                    Exams.CentExamJson.Read<Exams.ExamDefinition>(x.DefinitionJson).Label,
+                x.ConfigurationRevision, x.Status, x.AvailableForNewStarts, x.SyllabusRevisionId, x.ContentReleaseId, x.Revision }));
+        }).RequireAuthorization("CentAdmin:exams");
         admin.MapGet("/assessments/{id}", async (string id, CentDbContext db, CancellationToken ct) => {
             var version = await db.ExamVersions.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct); CentModule.Check(version is not null, "نسخه آزمون پیدا نشد.", 404);
-            return Results.Ok(new { version, attempts = await db.MockAttempts.CountAsync(x => x.ExamVersionId == id, ct) });
+            var draft = Exams.CentAdminExamDrafts.IsCustom(id) ? Exams.CentExamJson.Read<Exams.CentAdminExamDrafts.Draft>(version!.DefinitionJson) : null;
+            return Results.Ok(new { version, draft, attempts = await db.MockAttempts.CountAsync(x => x.ExamVersionId == id, ct) });
         }).RequireAuthorization("CentAdmin:exams");
         admin.MapGet("/question-bank", async (int? page, int? size, string? search, string? status, CentDbContext db, CancellationToken ct) => {
             var q = Search(search); return Results.Ok(await List(db.Questions.AsNoTracking().Where(x => (q == "" || x.Text.Contains(q) || x.Topic.Contains(q)) &&
@@ -148,13 +199,18 @@ public static class CentAdminConsole
             var attempts = await db.Attempts.Where(x => x.CreatedAt >= start && x.CreatedAt <= end).GroupBy(x => x.Kind).Select(g => new { kind = g.Key, started = g.Count(), submitted = g.Count(x => x.SubmittedAt != null) }).ToListAsync(ct);
             return Results.Ok(new { start, end, days = range, registrations, orders, attempts });
         }).RequireAuthorization("CentAdmin:roles");
-        admin.MapGet("/audit", async (int? page, int? size, CentDbContext db, CancellationToken ct) => Results.Ok(await List(db.Audit.AsNoTracking().OrderByDescending(x => x.CreatedAt).ThenBy(x => x.Id), page, size, ct))).RequireAuthorization("CentAdmin:roles");
-        admin.MapGet("/settings", (IConfiguration config) => Results.Ok(new {
-            examsEnabled = config.GetValue<bool>("Cent:Exams:Enabled"),
-            googleEnabled = config.GetValue<bool>("Cent:Google:Enabled"),
-            subjectMockAdmissionConfigured = config["Cent:Commerce:MockAdmissionPolicy"] == "all-subjects-v1",
-            maxContentStorageBytes = config.GetValue("Cent:MaxContentStorageBytes", 512L * 1024 * 1024), roleModel = "single-role-v1"
-        })).RequireAuthorization("CentAdmin:settings");
+        admin.MapGet("/audit", async (int? page, int? size, CentDbContext db, CancellationToken ct) => {
+            var query = from entry in db.Audit.AsNoTracking()
+                        join user in db.Users.AsNoTracking() on entry.ActorId equals user.Id into actors
+                        from actor in actors.DefaultIfEmpty()
+                        orderby entry.CreatedAt descending, entry.Id
+                        select new {
+                            entry.Id, entry.ActorId, entry.Action, entry.EntityId, entry.CreatedAt,
+                            actorName = actor == null ? null : actor.Name,
+                            actorPhone = actor == null ? null : actor.Phone
+                        };
+            return Results.Ok(await List(query, page, size, ct));
+        }).RequireAuthorization("CentAdmin:roles");
     }
     private sealed record RegistrationDay(int Year, int Month, int Day, int Count);
 }

@@ -679,6 +679,96 @@ END;
 COMMIT;
 GO
 
+BEGIN TRANSACTION;
+IF NOT EXISTS (
+    SELECT * FROM [cent_migrations_history]
+    WHERE [MigrationId] = N'20261128122335_CentAdminSettings'
+)
+BEGIN
+    CREATE TABLE [cent_admin_settings] (
+        [Key] nvarchar(64) NOT NULL,
+        [Value] bigint NOT NULL,
+        CONSTRAINT [PK_cent_admin_settings] PRIMARY KEY ([Key])
+    );
+
+    INSERT INTO [cent_migrations_history] ([MigrationId], [ProductVersion])
+    VALUES (N'20261128122335_CentAdminSettings', N'10.0.11');
+END;
+COMMIT;
+GO
+
+BEGIN TRANSACTION;
+IF NOT EXISTS (
+    SELECT * FROM [cent_migrations_history]
+    WHERE [MigrationId] = N'20261129060911_MoveCentMobileToUsers'
+)
+BEGIN
+    ALTER TABLE [cent_users] ADD [Phone] varchar(13) NULL;
+END;
+
+IF NOT EXISTS (
+    SELECT * FROM [cent_migrations_history]
+    WHERE [MigrationId] = N'20261129060911_MoveCentMobileToUsers'
+)
+BEGIN
+    ALTER TABLE [cent_users] ADD [PhoneVerifiedAt] datetimeoffset NULL;
+END;
+
+IF NOT EXISTS (
+    SELECT * FROM [cent_migrations_history]
+    WHERE [MigrationId] = N'20261129060911_MoveCentMobileToUsers'
+)
+BEGIN
+    EXEC(N'
+        UPDATE u SET u.[Phone] = m.[Phone], u.[PhoneVerifiedAt] = m.[VerifiedAt]
+        FROM [dbo].[cent_users] AS u
+        INNER JOIN [dbo].[cent_mobile_identities] AS m WITH (TABLOCKX, HOLDLOCK) ON m.[UserId] = u.[Id];
+
+        IF EXISTS (
+            SELECT 1 FROM [dbo].[cent_mobile_identities] AS m WHERE NOT EXISTS (
+                SELECT 1 FROM [dbo].[cent_users] AS u
+                WHERE u.[Id] = m.[UserId] AND u.[Phone] = m.[Phone] AND u.[PhoneVerifiedAt] = m.[VerifiedAt]
+            )
+        ) THROW 51003, ''Some verified mobile identities were not copied.'', 1;
+    ');
+END;
+
+IF NOT EXISTS (
+    SELECT * FROM [cent_migrations_history]
+    WHERE [MigrationId] = N'20261129060911_MoveCentMobileToUsers'
+)
+BEGIN
+    EXEC(N'CREATE UNIQUE INDEX [IX_cent_users_Phone] ON [cent_users] ([Phone]) WHERE [Phone] IS NOT NULL');
+END;
+
+IF NOT EXISTS (
+    SELECT * FROM [cent_migrations_history]
+    WHERE [MigrationId] = N'20261129060911_MoveCentMobileToUsers'
+)
+BEGIN
+    EXEC(N'ALTER TABLE [cent_users] ADD CONSTRAINT [CK_cent_users_verified_phone] CHECK (([Phone] IS NULL AND [PhoneVerifiedAt] IS NULL) OR ([Phone] IS NOT NULL AND [PhoneVerifiedAt] IS NOT NULL))');
+END;
+
+IF NOT EXISTS (
+    SELECT * FROM [cent_migrations_history]
+    WHERE [MigrationId] = N'20261129060911_MoveCentMobileToUsers'
+)
+BEGIN
+    DROP TABLE [cent_mobile_identities];
+END;
+
+IF NOT EXISTS (
+    SELECT * FROM [cent_migrations_history]
+    WHERE [MigrationId] = N'20261129060911_MoveCentMobileToUsers'
+)
+BEGIN
+    INSERT INTO [cent_migrations_history] ([MigrationId], [ProductVersion])
+    VALUES (N'20261129060911_MoveCentMobileToUsers', N'10.0.11');
+END;
+
+COMMIT;
+GO
+
 SELECT [MigrationId], [ProductVersion]
 FROM [dbo].[cent_migrations_history]
 ORDER BY [MigrationId];

@@ -75,7 +75,7 @@ Backend implementation: `CentSmsAuth.cs` (application service, normalization, en
 
 Frontend implementation: `LoginPage.tsx`, `GoogleSignIn.tsx`, `SmsSignIn.tsx`, `IdentitySettings.tsx`, `CommercePages.tsx`, `sms-auth.ts`, `auth-navigation.ts`, `google-identity-api.ts`, `google-identity.ts`, `cent.ts`, `App.tsx`, `main.tsx`, hosting headers, documentation and associated tests. Deleted: `google-auth.ts`, its obsolete tests, `GoogleCallbackPage.tsx`, the legacy OAuth browser suite and backend code-exchange tests. The historical Google attempt table/column names remain for GIS and compatibility; no historical identity data is deleted.
 
-Migration: `20261123135254_AddCentSmsAuthentication` adds `cent_mobile_identities`, `cent_sms_challenges`, `cent_sms_budgets` and nullable `cent_google_attempts.LinkUserId`. It does not modify purchase, entitlement, progress, exam or Lerona tables.
+`20261123135254_AddCentSmsAuthentication` introduced the SMS authentication schema. `20261129060911_MoveCentMobileToUsers` moves verified numbers and timestamps from that schema into `cent_users.Phone` and `cent_users.PhoneVerifiedAt`, then drops the old identity table. The current production cutover uses [the Cent production upgrade](../backend/Cent.Module/Deployment/README.md). Existing SQLite previews use `--upgrade-sms-auth true` to back up the database and perform the same move.
 
 ## D. Verification results
 
@@ -128,7 +128,9 @@ Hosting: HTTPS at ingress; native SPA fallback; no caching/analytics of auth bod
 
 References: [Google setup, origins, CSP and referrer policy](https://developers.google.com/identity/gsi/web/guides/get-google-api-clientid), [GIS callback/button API](https://developers.google.com/identity/gsi/web/reference/js-reference). Melipayamak request conventions were verified against the existing installed adapter read-only; no credentials were copied.
 
-## F. Controlled deployment preparation
+## F. Original SMS rollout
+
+For the current phone storage migration and rollback, use [the Cent production cutover instructions](../backend/Cent.Module/Deployment/README.md).
 
 1. Inventory and back up the Cent database and identify password-only accounts requiring recovery. Active sessions can use profile linking before expiry. For signed-out password-only users, use an operator-supervised ownership recovery process against the original user ID. Never auto-merge by Google email or an unverified phone. Do not release without an account-recovery decision for affected users.
 2. Provision independent Cent secrets/template and Google origins. Verify production connectivity to Google's fixed certificate endpoint and Melipayamak with normal TLS. Complete a controlled real-phone/real-Google acceptance test before general release.

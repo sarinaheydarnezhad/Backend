@@ -98,10 +98,15 @@ app.UseSwaggerUI(options => options.SwaggerEndpoint("/openapi/v1.json", "Cent AP
 using (var scope = app.Services.CreateScope()) {
     var db = scope.ServiceProvider.GetRequiredService<CentDbContext>();
     await db.Database.EnsureCreatedAsync();
+    // EnsureCreated does not add tables to an existing preview database.
+    await db.Database.ExecuteSqlRawAsync("CREATE TABLE IF NOT EXISTS cent_admin_settings (\"Key\" TEXT NOT NULL PRIMARY KEY, \"Value\" INTEGER NOT NULL)");
     if (builder.Configuration.GetValue<bool>("upgrade-google-auth"))
         await GoogleAuthUpgrade.Apply((PreviewDb)db, databasePath);
     if (builder.Configuration.GetValue<bool>("upgrade-sms-auth"))
         await SmsAuthUpgrade.Apply((PreviewDb)db, databasePath);
+    var userColumns = await SmsAuthUpgrade.UserColumns((PreviewDb)db);
+    if (!userColumns.Contains("Phone") || !userColumns.Contains("PhoneVerifiedAt"))
+        throw new InvalidOperationException("Run --upgrade-sms-auth true to back up and upgrade this preview database.");
     if (builder.Configuration.GetValue<bool>("upgrade-curriculum"))
         await CurriculumUpgrade.Apply((PreviewDb)db, databasePath);
     // No automatic administrator or known password. Explicit disposable fixtures

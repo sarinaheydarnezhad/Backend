@@ -2,13 +2,6 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Cent.Module;
 
-public sealed class CentMobileIdentity
-{
-    public string Phone { get; set; } = "";
-    public Guid UserId { get; set; }
-    public DateTimeOffset VerifiedAt { get; set; }
-}
-
 public sealed class CentSmsChallenge
 {
     public string IdHash { get; set; } = "";
@@ -35,12 +28,6 @@ internal static class CentSmsModel
 {
     internal static void Configure(ModelBuilder b)
     {
-        b.Entity<CentMobileIdentity>(e => {
-            e.ToTable("cent_mobile_identities"); e.HasKey(x => x.Phone);
-            e.Property(x => x.Phone).HasMaxLength(13).IsUnicode(false);
-            e.HasIndex(x => x.UserId).IsUnique();
-            e.HasOne<CentUser>().WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.NoAction);
-        });
         b.Entity<CentSmsChallenge>(e => {
             e.ToTable("cent_sms_challenges"); e.HasKey(x => x.IdHash);
             e.Property(x => x.IdHash).HasMaxLength(64).IsUnicode(false);

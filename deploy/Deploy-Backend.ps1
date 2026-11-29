@@ -17,9 +17,15 @@ if (-not ($descriptor.disks | Where-Object { $_.name -eq 'backup-keys' -and $_.m
 & liara.cmd deploy -a lerona-api --path $sourceStage --disks backup-keys:/data/backup-keys --no-app-logs --message 'Backend release with durable backup key storage'
 if ($LASTEXITCODE -ne 0) { throw 'Backend deployment failed. Inspect the release status before retrying.' }
 
-$mountOutput = & liara.cmd shell -a lerona-api -c 'mountpoint /data/backup-keys'
-$mountLines = @($mountOutput | ForEach-Object { $_.Trim() })
-if ($LASTEXITCODE -ne 0 -or $mountLines -notcontains '/data/backup-keys is a mountpoint') {
-    throw 'Deployment finished, but the durable backup-key disk mount was not verified. Inspect the live release before accepting it.'
+# Liara's remote shell can be briefly unavailable after a release becomes healthy.
+for ($attempt = 1; $attempt -le 6; $attempt++) {
+    if ($attempt -gt 1) { Start-Sleep -Seconds 5 }
+    $mountOutput = & liara.cmd shell -a lerona-api -c 'mountpoint /data/backup-keys'
+    $mountExitCode = $LASTEXITCODE
+    $mountLines = @($mountOutput | ForEach-Object { $_.Trim() })
+    if ($mountExitCode -eq 0 -and $mountLines -contains '/data/backup-keys is a mountpoint') {
+        Write-Output 'The live backup-key disk mount was verified.'
+        return
+    }
 }
-Write-Output 'The live backup-key disk mount was verified.'
+throw 'Deployment finished, but the durable backup-key disk mount was not verified after six attempts. Inspect the live release before accepting it.'

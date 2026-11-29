@@ -15,19 +15,25 @@ public sealed class ProductionPrerequisiteTests
             "Server=offline.invalid;Database=NeverConnect;Integrated Security=true;TrustServerCertificate=true",
             sql => sql.MigrationsHistoryTable("cent_migrations_history")).Options);
         var migrations = db.Database.GetMigrations().ToArray();
-        Assert.Equal(9, migrations.Length);
-        Assert.Equal("20261124174931_ReaderProtectionBudgets", migrations[^1]);
+        Assert.Equal(11, migrations.Length);
+        Assert.Equal("20261129060911_MoveCentMobileToUsers", migrations[^1]);
         Assert.False(db.GetService<IMigrator>().HasPendingModelChanges());
         var script = db.GetService<IMigrator>().GenerateScript(options: MigrationsSqlGenerationOptions.Idempotent);
         foreach (Match table in Regex.Matches(script, @"(?:CREATE TABLE|ALTER TABLE|INSERT INTO|UPDATE|DELETE FROM|DROP TABLE) \[([^\]]+)\]"))
             Assert.StartsWith("cent_", table.Groups[1].Value);
-        Assert.DoesNotContain("DROP TABLE", script);
+        Assert.Equal("[cent_mobile_identities]", Assert.Single(Regex.Matches(script, @"DROP TABLE (\[[^\]]+\])")).Groups[1].Value);
         Assert.DoesNotContain("DELETE FROM", script);
         Assert.Contains("[cent_migrations_history]", script);
         Assert.DoesNotContain("[__EFMigrationsHistory]", script);
         Assert.Contains("[cent_subject_offers]", script);
         Assert.Contains("[cent_curriculum_revisions]", script);
         Assert.Contains("[cent_mobile_identities]", script);
+        var copy = script.IndexOf("u.[PhoneVerifiedAt] = m.[VerifiedAt]", StringComparison.Ordinal);
+        Assert.True(copy >= 0 && copy < script.IndexOf("DROP TABLE [cent_mobile_identities]", StringComparison.Ordinal));
+        var rollback = db.GetService<IMigrator>().GenerateScript(migrations[^1], migrations[^2]);
+        var restore = rollback.IndexOf("INSERT INTO [dbo].[cent_mobile_identities]", StringComparison.Ordinal);
+        Assert.True(restore >= 0 && restore < rollback.IndexOf("DROP COLUMN [Phone]", StringComparison.Ordinal));
+        Assert.Contains("[cent_admin_settings]", script);
         Assert.Contains("'SUBJECT'", script);
         Assert.DoesNotContain("Lerona", script);
         Assert.DoesNotContain("Flashcards", script);

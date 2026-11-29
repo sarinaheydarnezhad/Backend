@@ -67,7 +67,9 @@ public sealed class CentSmsAuthTests
         var returning = await host.Verify(await host.Request());
         Assert.Equal(id, returning.GetProperty("user").GetProperty("id").GetGuid());
         using var final = host.App.Services.CreateScope(); var db = final.ServiceProvider.GetRequiredService<CentDbContext>();
-        Assert.Single(await db.Users.ToListAsync()); Assert.Single(await db.Set<CentMobileIdentity>().ToListAsync());
+        var account = Assert.Single(await db.Users.ToListAsync());
+        Assert.Equal(challenge.Phone, account.Phone);
+        Assert.NotNull(account.PhoneVerifiedAt);
     }
 
     [Fact]
@@ -152,7 +154,10 @@ public sealed class CentSmsAuthTests
         host.Clock.Advance(61); var conflict = await host.RequestService(target: other.GetProperty("user").GetProperty("id").GetGuid());
         Assert.Equal(409, (await Assert.ThrowsAsync<CentException>(() => host.VerifyService(conflict, target: other.GetProperty("user").GetProperty("id").GetGuid()))).Status);
         using var scope = host.App.Services.CreateScope(); var db = scope.ServiceProvider.GetRequiredService<CentDbContext>();
-        Assert.Equal(2, await db.Users.CountAsync()); Assert.Equal(id, (await db.Set<CentMobileIdentity>().SingleAsync()).UserId);
+        Assert.Equal(2, await db.Users.CountAsync());
+        var linkedAccount = await db.Users.SingleAsync(u => u.Phone != null);
+        Assert.Equal(id, linkedAccount.Id);
+        Assert.NotNull(linkedAccount.PhoneVerifiedAt);
     }
 
     [Fact]
@@ -233,6 +238,36 @@ public sealed class CentSmsAuthTests
             host.Client.PostAsJsonAsync("/api/cent/v1/auth/password/login", new { phone, password });
         Task<HttpResponseMessage> Reset(CentSmsRequested sms, string code) =>
             host.Client.PostAsJsonAsync("/api/cent/v1/auth/password/reset/verify", new { sms.ChallengeId, code, password = replacement });
+    }
+
+    [Fact]
+    public async Task Password_login_refreshes_old_attempt_counters()
+    {
+        const string phone = "09123456789";
+        const string password = "Cent-one";
+        using var host = new SmsHost();
+        var challenge = await host.Request();
+        using var register = await host.Client.PostAsJsonAsync("/api/cent/v1/auth/sms/verify",
+            new { challenge.ChallengeId, code = host.Sender.Code, password, name = "Sara" });
+        Assert.Equal(HttpStatusCode.OK, register.StatusCode);
+
+        using var firstLogin = await host.Client.PostAsJsonAsync("/api/cent/v1/auth/password/login", new { phone, password });
+        Assert.Equal(HttpStatusCode.OK, firstLogin.StatusCode);
+        host.Clock.Advance(2 * 24 * 60 * 60);
+
+        using var nextLogin = await host.Client.PostAsJsonAsync("/api/cent/v1/auth/password/login", new { phone, password });
+        Assert.Equal(HttpStatusCode.OK, nextLogin.StatusCode);
+    }
+
+    [Fact]
+    public async Task Sms_request_refreshes_old_attempt_counters()
+    {
+        using var host = new SmsHost();
+        await host.Request();
+        host.Clock.Advance(2 * 24 * 60 * 60);
+
+        await host.Request();
+        Assert.Equal(2, host.Sender.Calls);
     }
 
     [Theory]
