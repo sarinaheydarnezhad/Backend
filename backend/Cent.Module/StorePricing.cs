@@ -32,7 +32,7 @@ internal static class CentStorePricing
     public static async Task<CartQuoteItem[]> Resolve(CentDbContext db, CartSelection[]? selections,
         SubjectCatalogItem[] catalog, CancellationToken ct)
     {
-        CentModule.Check(selections is { Length: >= 1 and <= 6 } &&
+        CentModule.Check(selections is { Length: >= 1 } && selections.Length <= catalog.Length &&
             selections.All(s => s is not null && !string.IsNullOrWhiteSpace(s.Id) && s.Months is >= 0 and <= 12),
             "سبد خرید معتبر نیست.", 400, "invalid_cart");
         var packages = selections!.Any(s => s.IsPackage) ? await Packages(db, ct) : [];
@@ -83,7 +83,7 @@ internal static class CentStorePricing
             ClaimsPrincipal actor, CentDbContext db, CancellationToken ct) => {
             var title = input.Title?.Trim();
             var ids = input.SubjectIds;
-            CentModule.Check(id != Guid.Empty && title is { Length: > 0 and <= 200 } && ids is { Length: >= 2 and <= 6 } &&
+            CentModule.Check(id != Guid.Empty && title is { Length: > 0 and <= 200 } && ids is { Length: >= 2 } &&
                 ids.Distinct().Count() == ids.Length, "عنوان بسته و دست‌کم دو درس را وارد کنید.");
             var courses = await db.Set<CentSubjectOffer>().Where(o => ids!.Contains(o.SubjectId)).CountAsync(ct);
             CentModule.Check(courses == ids!.Length, "یکی از درس‌های بسته معتبر نیست.");

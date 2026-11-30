@@ -67,10 +67,17 @@ public static class CentLearningEndpoints
 {
     public static void MapCentLearning(this RouteGroupBuilder group)
     {
+        group.MapGet("/courses", async (bool? includeTopics, CentDbContext db, CancellationToken ct) => Results.Ok(new {
+            courses = await db.Courses.AsNoTracking().OrderBy(c => c.SortOrder).ThenBy(c => c.Code)
+                .Select(c => new { c.Code, c.Title, c.EnglishTitle, c.SortOrder, c.Active }).ToArrayAsync(ct),
+            topics = includeTopics == true ? await db.Topics.AsNoTracking()
+                .Where(t => !db.CurriculumImports.Any(i => i.PackageHash == CentReviewedContent.Hash) || !CentReviewedContent.Content.ArchivedTopicIds.Contains(t.Id))
+                .OrderBy(t => t.SortOrder).ThenBy(t => t.Id).Select(t => new { t.Id, t.CourseCode, t.Title }).ToArrayAsync(ct) : null
+        }));
         group.MapGet("/curriculum", async (CentDbContext db, CancellationToken ct) => Results.Ok(new {
             syllabusRevisionId = await db.CurriculumRevisions.AsNoTracking()
                 .Where(r => r.Id == CurriculumReleases.BundledReleaseId).Select(r => r.SyllabusRevisionId).SingleOrDefaultAsync(ct),
-            courses = await db.Courses.AsNoTracking().Where(c => c.Active).OrderBy(c => c.SortOrder).Select(c => new {
+            courses = await db.Courses.AsNoTracking().Where(c => c.Active).OrderBy(c => c.SortOrder).ThenBy(c => c.Code).Select(c => new {
                 c.Code, c.Title, c.EnglishTitle, c.SortOrder, c.TrainingId, c.Active,
                 supportsLegacyAssessment = db.Questions.Any(q => q.Active && q.Subject == c.Code && (q.Kind == "both" || q.Kind == "diagnostic" || q.Kind == "simulator"))
             }).ToListAsync(ct),
@@ -78,8 +85,13 @@ public static class CentLearningEndpoints
             topics = await db.Topics.AsNoTracking().Where(t => !db.CurriculumImports.Any(i => i.PackageHash == CentReviewedContent.Hash) || !CentReviewedContent.Content.ArchivedTopicIds.Contains(t.Id)).OrderBy(t => t.SortOrder).Select(t => new { t.Id, t.ChapterId, t.CourseCode, t.Title, t.EnglishTitle,
                 contentContract = db.Questions.Any(q => q.Active && q.TopicId == t.Id && q.Kind == "practice") ? "passage-v1" : null,
                 questionCount = db.Questions.Count(q => q.Active && q.TopicId == t.Id) }).ToListAsync(ct),
-            documents = await db.Documents.AsNoTracking().Where(d => d.Published && d.SourceId != null && (!db.CurriculumImports.Any(i => i.PackageHash == CentReviewedContent.Hash) || !CentReviewedContent.Content.ArchivedSourceIds.Contains(d.SourceId.Value)) && db.Courses.Any(c => c.Active && c.TrainingId == d.TrainingId))
-                .OrderBy(d => d.SortOrder).Select(d => new { d.Id, d.TrainingId, d.SourceId, d.Title, d.PageCount, d.SortOrder }).ToListAsync(ct)
+            documents = await (from d in db.Documents.AsNoTracking()
+                join course in db.Courses on (Guid?)d.TrainingId equals course.TrainingId
+                where d.Published && course.Active && (d.SourceId == null ||
+                    (db.Sources.Any(s => s.Id == d.SourceId && s.CourseCode == course.Code) &&
+                     (!db.CurriculumImports.Any(i => i.PackageHash == CentReviewedContent.Hash) || !CentReviewedContent.Content.ArchivedSourceIds.Contains(d.SourceId.Value))))
+                orderby d.SortOrder, d.Id
+                select new { d.Id, d.TrainingId, d.SourceId, CourseCode = course.Code, d.Title, d.PageCount, d.SortOrder }).ToListAsync(ct)
         })); // Public outlines expose metadata; source text still requires purchased access.
         group.MapGet("/me/mastery", async (ClaimsPrincipal p, CentLearning service, CancellationToken ct, string? syllabusRevisionId) => Results.Ok(await service.Mastery(p.UserId(), ct, syllabusRevisionId)))
             .RequireAuthorization("CentUser");

@@ -21,7 +21,7 @@ public static class CentReviewedAssessments
     {
         var definition = CentReviewedContent.Content.Assessments.SingleOrDefault(a => a.Id == id);
         CentModule.Check(definition != null && CentReaderRollout.Subject(config, definition.Subject) && await CentReviewedContent.Imported(db, ct), "Assessment unavailable.", 404);
-        var training = await db.Courses.Where(c => c.Code == definition!.Subject).Select(c => c.TrainingId).SingleAsync(ct);
+        var training = await db.Courses.Where(c => c.Code == definition!.Subject && c.Active).Select(c => c.TrainingId).SingleOrDefaultAsync(ct);
         CentModule.Check(training != null && await access.CanRead(user, training.Value, ct), "Active subject access required.", 403, "access_required");
         CentModule.Check(request != Guid.Empty, "Invalid request identifier.");
         var mode = Mode(id);
@@ -55,7 +55,7 @@ public static class CentReviewedAssessments
         var routes = group.MapGroup("/reviewed-assessments").RequireAuthorization("CentUser");
         routes.MapGet("/", async (ClaimsPrincipal p, CentDbContext db, CentAccess access, IConfiguration config, CancellationToken ct) => {
             var allowed = new HashSet<string>();
-            if (await CentReviewedContent.Imported(db, ct)) foreach (var course in await db.Courses.ToArrayAsync(ct))
+            if (await CentReviewedContent.Imported(db, ct)) foreach (var course in await db.Courses.Where(c => c.Active).ToArrayAsync(ct))
                 if (course.TrainingId is {} training && CentReaderRollout.Subject(config, course.Code) && await access.CanRead(p.UserId(), training, ct)) allowed.Add(course.Code);
             return Results.Ok(CentReviewedContent.Content.Assessments.Where(a => allowed.Contains(a.Subject)).Select(a => new { a.Id, a.Subject, a.Title, a.DurationMinutes, questionCount = a.QuestionIds.Length }));
         });

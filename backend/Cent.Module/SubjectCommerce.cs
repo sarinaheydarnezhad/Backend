@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
@@ -15,7 +16,6 @@ public sealed record SubjectQuote(Guid Id, string[] SubjectIds, int DistinctCoun
     DateTimeOffset ExpiresAt, SubjectQuoteLine[] Lines, CartQuoteItem[]? Items = null);
 public static class CentSubjectPricing
 {
-    public const long BaseRial = 4_900_000;
     public const string Version = "subject-irr-2026-v1";
     public const string TermPolicy = "utc-paid-or-contiguous-end-plus-12-calendar-months-v1";
     public const string CartVersion = "store-cart-v1";
@@ -27,7 +27,7 @@ public sealed class CentSubjectCommerce(CentDbContext db, CentGateway gateway)
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     public async Task<SubjectQuote> Quote(Guid owner, string[] subjects, CancellationToken ct)
     {
-        CentModule.Check(subjects is { Length: >= 1 and <= 6 }, "بین یک تا شش درس انتخاب کن.", 400, "invalid_subject_count");
+        CentModule.Check(subjects is { Length: >= 1 }, "حداقل یک درس انتخاب کنید.", 400, "invalid_subject_count");
         CentModule.Check(subjects!.Distinct(StringComparer.Ordinal).Count() == subjects.Length, "هر درس فقط یک بار قابل انتخاب است.", 400, "duplicate_subject");
         var catalog = await CentSubjectCatalog.Read(db, ct);
         CentModule.Check(subjects.All(id => catalog.Any(s => s.SubjectId == id)), "درس انتخاب‌شده معتبر نیست.", 400, "unknown_subject");
@@ -46,12 +46,12 @@ public sealed class CentSubjectCommerce(CentDbContext db, CentGateway gateway)
             var discount = item.Plan.PriceRial - item.Plan.PayableRial;
             for (var i = 0; i < count; i++) {
                 var subject = catalog.Single(s => s.SubjectId == item.SubjectIds[i]);
-                await CheckNotPermanent(owner, subject, ct);
+                await CheckCourseNotOwned(db, owner, subject.TrainingId, ct);
                 // Allocate the package total exactly across its course records.
                 var payable = item.Plan.PayableRial / count + (i < item.Plan.PayableRial % count ? 1 : 0);
                 var off = discount / count + (i < discount % count ? 1 : 0);
                 lines.Add(new(subject.SubjectId, subject.ProductId!.Value, subject.Title, subject.ContentReleaseId,
-                    payable + off, off, payable, item.Plan.Months == 0 ? null : await CurrentEnd(owner, subject.SubjectId, ct), item.Plan.Months));
+                    payable + off, off, payable, null, item.Plan.Months));
             }
         }
         return await SaveQuote(owner, new(Guid.NewGuid(), lines.Select(l => l.SubjectId).ToArray(), lines.Count,
@@ -66,14 +66,28 @@ public sealed class CentSubjectCommerce(CentDbContext db, CentGateway gateway)
         return quote;
     }
 
-    private async Task CheckNotPermanent(Guid owner, SubjectCatalogItem subject, CancellationToken ct)
+    internal static async Task CheckCourseNotOwned(CentDbContext db, Guid owner, Guid? trainingId, CancellationToken ct)
     {
-        var permanent = await db.Entitlements.AnyAsync(e => e.UserId == owner && e.Kind == "TRAINING" &&
-            e.TrainingId == subject.TrainingId && e.RevokedAt == null && e.ExpiresAt == null, ct) ||
+        var now = DateTimeOffset.UtcNow;
+        var owned = await db.Entitlements.AnyAsync(e => e.UserId == owner && e.Kind == "TRAINING" &&
+            e.TrainingId == trainingId && e.RevokedAt == null && (e.ExpiresAt == null || e.ExpiresAt > now), ct) ||
             await (from a in db.Set<CentSubjectAccess>() join e in db.Entitlements on a.EntitlementId equals e.Id
-                where a.UserId == owner && a.SubjectId == subject.SubjectId && a.RevokedAt == null &&
-                    e.RevokedAt == null && a.ExpiresAt == null select a.Id).AnyAsync(ct);
-        CentModule.Check(!permanent, "برای این درس دسترسی دائمی داری.", 409, "already_owned");
+                join c in db.Courses on a.SubjectId equals c.Code
+                where a.UserId == owner && c.TrainingId == trainingId && a.RevokedAt == null &&
+                    e.RevokedAt == null && (a.ExpiresAt == null || a.ExpiresAt > now) select a.Id).AnyAsync(ct);
+        CentModule.Check(!owned, "برای این درس از قبل دسترسی داری.", 409, "already_owned");
+    }
+
+    internal static async Task CheckPendingCourseOrder(CentDbContext db, Guid owner, Guid? trainingId,
+        CancellationToken ct, Guid? ownOrderId = null)
+    {
+        var pending = await db.Orders.AnyAsync(o => o.UserId == owner && o.Status == "PENDING" &&
+            o.Kind == "TRAINING" && o.TrainingId == trainingId && o.Id != ownOrderId && o.Authority != null, ct) ||
+            await (from l in db.Set<CentSubjectOrderLine>() join o in db.Orders on l.OrderId equals o.Id
+                join c in db.Courses on l.SubjectId equals c.Code
+                where o.UserId == owner && o.Status == "PENDING" && c.TrainingId == trainingId
+                select o.Id).AnyAsync(ct);
+        CentModule.Check(!pending, "برای این درس یک پرداخت در انتظار داری؛ ابتدا همان سفارش را بررسی کن.", 409, "pending_subject_order");
     }
 
     private async Task<DateTimeOffset?> CurrentEnd(Guid user, string subject, CancellationToken ct)
@@ -115,17 +129,14 @@ public sealed class CentSubjectCommerce(CentDbContext db, CentGateway gateway)
                         "قیمت یا محتوای سبد تغییر کرده؛ دوباره پیش‌فاکتور بگیر.", 409, "cart_changed");
                 }
                 foreach (var line in q.Lines) {
-                    await CheckNotPermanent(owner, catalog.Single(s => s.SubjectId == line.SubjectId), ct);
-                    CentModule.Check(line.Months == 0 || acceptRenewal || await CurrentEnd(owner, line.SubjectId, ct) is null,
-                        "برای تمدید درس‌های فعال، شرایط تمدید را تأیید کن.", 409, "renewal_confirmation_required");
-                    CentModule.Check(!await (from l in db.Set<CentSubjectOrderLine>() join o in db.Orders on l.OrderId equals o.Id
-                        where o.UserId == owner && o.Status == "PENDING" && l.SubjectId == line.SubjectId select o).AnyAsync(ct),
-                        "برای این درس یک پرداخت در انتظار داری؛ ابتدا همان سفارش را بررسی کن.", 409, "pending_subject_order");
+                    var trainingId = catalog.Single(s => s.SubjectId == line.SubjectId).TrainingId;
+                    await CheckCourseNotOwned(db, owner, trainingId, ct);
+                    await CheckPendingCourseOrder(db, owner, trainingId, ct);
                 }
                 var title = string.Join("، ", q.Items?.Select(i => i.Title) ?? q.Lines.Select(l => l.Title));
                 order = new CentOrder { UserId = owner, ProductId = q.Lines[0].ProductId, RequestId = requestId,
                     Kind = "SUBJECT_ORDER", Title = title.Length <= 200 ? title : title[..199] + "…", AmountRial = q.PayableRial,
-                    Provider = gateway.IsMock ? "MOCK" : gateway.Sandbox ? "SANDBOX" : "ZARINPAL" };
+                    Provider = gateway.Provider };
                 db.Orders.Add(order); row.OrderId = order.Id;
                 db.Add(new CentSubjectOrder { OrderId = order.Id, QuoteId = q.Id, PayloadJson = row.PayloadJson });
                 foreach (var l in q.Lines) db.Add(new CentSubjectOrderLine { OrderId = order.Id, SubjectId = l.SubjectId,
@@ -144,6 +155,11 @@ public sealed class CentSubjectCommerce(CentDbContext db, CentGateway gateway)
             order = await db.Orders.AsNoTracking().SingleOrDefaultAsync(o => o.Id == orderId && o.UserId == owner, ct)
                 ?? throw new CentException(404, "order_not_found", "سفارش پیدا نشد.");
             var companion = await db.Set<CentSubjectOrder>().SingleAsync(s => s.OrderId == orderId, ct);
+            if (order.Provider == CentGateway.NoPaymentProvider && order.Status == "PENDING") {
+                order = await new CentPayments(db, gateway).Fulfill(order, null, ct);
+                await tx.CommitAsync(ct);
+                return new { order.Id, order.Status, order.AmountRial, order.Provider, redirectUrl = gateway.OrderResultUrl(order) };
+            }
             if (order.Authority is null && order.Status == "PENDING") {
                 gateway.CheckReady(order.Provider);
                 CentModule.Check(companion.InitiationState == "NOT_STARTED", "نتیجه اتصال قبلی به درگاه مشخص نیست؛ این سفارش نیاز به بررسی پشتیبانی دارد.", 409, "initiation_uncertain");
@@ -165,7 +181,7 @@ public sealed class CentSubjectCommerce(CentDbContext db, CentGateway gateway)
                 await db.Set<CentSubjectOrder>().Where(s => s.OrderId == order.Id).ExecuteUpdateAsync(s => s.SetProperty(o => o.InitiationState, "NOT_STARTED"), ct); throw;
             }
         }
-        return new { order.Id, order.Status, order.AmountRial, redirectUrl = order.Status != "PENDING" ? gateway.ResultUrl(order.Id) :
+        return new { order.Id, order.Status, order.AmountRial, order.Provider, redirectUrl = order.Status != "PENDING" ? gateway.OrderResultUrl(order) :
             order.Provider == "MOCK" ? gateway.DevelopmentUrl(order.Id) : gateway.CheckoutUrl(order) };
     }
     internal Task<int> Lock(Guid owner, CancellationToken ct) => db.Users.Where(u => u.Id == owner)
@@ -202,7 +218,7 @@ public static class CentSubjectEndpoints
     public sealed record CartInput(CartSelection[] Items);
     public sealed record CheckoutInput(Guid QuoteId, Guid RequestId, bool AcceptRenewal = false);
     public sealed record DevelopmentInput(string Outcome);
-    public sealed record OfferApproval(string ContentReleaseId, bool Available, bool ConfirmReviewedContent);
+    public sealed record OfferActivation([property: JsonRequired] bool Available);
     public sealed record BundleInput(string Id, string Title, string[] SubjectIds, string Rationale, string Evidence, bool Active);
     public static void MapCentSubjects(this RouteGroupBuilder group)
     {
@@ -212,22 +228,20 @@ public static class CentSubjectEndpoints
             CentAdminEndpoints.Audit(db, p, "PREPARE_SUBJECT_OFFERS", Guid.Empty); await db.SaveChangesAsync(ct);
             return Results.Ok(await CentSubjectCatalog.Read(db, ct));
         }).RequireAuthorization("CentAdmin:finance");
-        group.MapPut("/admin/subject-offers/{subjectId}", async (string subjectId, OfferApproval input, ClaimsPrincipal p, CentDbContext db, CancellationToken ct) => {
+        group.MapPut("/admin/subject-offers/{subjectId}", async (string subjectId, OfferActivation input, ClaimsPrincipal p, CentDbContext db, CancellationToken ct) => {
             var offer = await db.Set<CentSubjectOffer>().SingleOrDefaultAsync(o => o.SubjectId == subjectId, ct);
             CentModule.Check(offer is not null, "محصول درسی پیدا نشد.", 404);
-            CentModule.Check(input.ContentReleaseId == offer!.ContentReleaseId, "نسخهٔ محتوا تغییر کرده است.", 409);
-            CentModule.Check(!input.Available || input.ConfirmReviewedContent, "تأیید بازبینی محتوای قابل فروش لازم است.", 409, "review_confirmation_required");
-            offer.Available = input.Available;
-            if (input.Available) { offer.ReviewedAt = DateTimeOffset.UtcNow; offer.ReviewedBy = p.FindFirstValue(ClaimTypes.Email) ?? p.UserId().ToString(); }
+            offer!.Available = input.Available;
             (await db.Products.SingleAsync(product => product.Id == offer.ProductId, ct)).Active = input.Available;
             CentAdminEndpoints.Audit(db, p, input.Available ? "APPROVE_SUBJECT_OFFER" : "DISABLE_SUBJECT_OFFER", offer.ProductId);
             await db.SaveChangesAsync(ct); return Results.Ok(offer);
         }).RequireAuthorization("CentAdmin:finance");
         group.MapPut("/admin/recommended-bundles/{id}", async (string id, BundleInput input, ClaimsPrincipal p, CentDbContext db, CancellationToken ct) => {
             CentModule.Check(id == input.Id && id.Length is > 0 and <= 100 && input.Title.Length is > 0 and <= 200 &&
-                input.SubjectIds is { Length: >= 1 and <= 6 } && input.SubjectIds.Distinct().Count() == input.SubjectIds.Length &&
-                input.SubjectIds.All(s => Curriculum.CurriculumIdentity.Courses.Any(c => c.Code == s)) &&
+                input.SubjectIds is { Length: >= 1 } && input.SubjectIds.Distinct().Count() == input.SubjectIds.Length &&
                 !string.IsNullOrWhiteSpace(input.Rationale) && !string.IsNullOrWhiteSpace(input.Evidence), "اطلاعات بسته یا مستندات ارتباط آموزشی کامل نیست.");
+            CentModule.Check(await db.Courses.CountAsync(c => input.SubjectIds.Contains(c.Code), ct) == input.SubjectIds.Length,
+                "یکی از درس‌های بسته معتبر نیست.");
             var row = await db.Set<CentRecommendedBundle>().FindAsync([id], ct);
             CentModule.Check(row?.PlansJson is null, "این بسته از بخش محصولات مدیریت می‌شود.", 409);
             if (row is null) { row = new() { Id = id }; db.Add(row); }

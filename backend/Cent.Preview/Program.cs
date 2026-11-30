@@ -177,6 +177,7 @@ using (var scope = app.Services.CreateScope()) {
         if (isolatedPath is null || !scope.ServiceProvider.GetRequiredService<CentGateway>().IsMock)
             throw new InvalidOperationException("Sandbox offers require a new disposable database and the development fake gateway.");
         foreach (var offer in await db.Set<CentSubjectOffer>().ToListAsync()) {
+            if (offer.PlansJson == "[]") offer.PlansJson = """[{"months":12,"priceRial":4900000,"salePriceRial":null}]""";
             offer.Available = true; offer.ReviewedAt = DateTimeOffset.UtcNow;
             offer.ReviewedBy = "LOCAL PAYMENT TEST ONLY; independent academic acceptance remains pending";
             (await db.Products.FindAsync(offer.ProductId))!.Active = true;

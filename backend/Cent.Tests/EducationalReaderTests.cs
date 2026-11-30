@@ -12,7 +12,7 @@ public class EducationalReaderTests
     public void Rollout_is_explicit_and_can_be_limited_to_one_subject()
     {
         var empty = new ConfigurationBuilder().Build();
-        Assert.All(CentReaderRollout.Subjects, subject => Assert.False(CentReaderRollout.Subject(empty, subject)));
+        Assert.False(CentReaderRollout.Subject(empty, "math"));
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> {
             ["Cent:Reader:Enabled"] = "true", ["Cent:Reader:Subjects"] = "math, physics"
         }).Build();

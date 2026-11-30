@@ -14,7 +14,12 @@ public sealed class CentGateway(HttpClient http, IConfiguration config, IHostEnv
 {
     public bool IsMock => environment.IsDevelopment() && config.GetValue<bool>("Cent:Payments:AllowDevelopmentMock");
     public bool Sandbox => config.GetValue("Cent:Payments:Sandbox", true);
-    public string Mode => IsMock ? "DEVELOPMENT_MOCK" : string.IsNullOrWhiteSpace(config["Cent:Payments:MerchantId"]) ? "NOT_CONFIGURED" : Sandbox ? "SANDBOX" : "LIVE";
+    public const string NoPaymentProvider = "NO_PAYMENT";
+    public string Provider => IsMock ? "MOCK" : string.IsNullOrWhiteSpace(config["Cent:Payments:MerchantId"])
+        ? NoPaymentProvider : Sandbox ? "SANDBOX" : "ZARINPAL";
+    public string Mode => Provider == "MOCK" ? "DEVELOPMENT_MOCK" : Provider == "ZARINPAL" ? "LIVE" : Provider;
+    public string OrderResultUrl(CentOrder order) => order.Provider == NoPaymentProvider
+        ? "/cent-s/checkout/success?order=" + order.Id : ResultUrl(order.Id);
     public string ResultUrl(Guid orderId) => BaseUrl("Cent:ClientBaseUrl") + "/checkout/success?order=" + orderId;
     public string DevelopmentUrl(Guid orderId) => BaseUrl("Cent:ClientBaseUrl") + "/checkout/development?order=" + orderId;
     private static string OrderHost(CentOrder order) => order.Provider switch {
@@ -42,7 +47,11 @@ public sealed class CentGateway(HttpClient http, IConfiguration config, IHostEnv
                 "درگاه پرداخت هنوز فعال نشده است.", 503, "payments_not_configured");
         }
     }
-    public void CheckReady(string? provider = null) => RequireConfigured(provider ?? (IsMock ? "MOCK" : Sandbox ? "SANDBOX" : "ZARINPAL"));
+    public void CheckReady(string? provider = null)
+    {
+        provider ??= Provider;
+        if (provider != NoPaymentProvider) RequireConfigured(provider);
+    }
 
     private static CentException InvalidResponse() => new(502, "gateway_invalid_response", "پاسخ درگاه معتبر نیست. دوباره وضعیت سفارش را بررسی کنید.");
     private static bool TryCode(JsonElement payload, string property, out JsonElement data, out int code)
@@ -121,7 +130,7 @@ public sealed class CentPayments(CentDbContext db, CentGateway gateway)
                 gateway.CheckReady();
                 available = new CentOrder { UserId = userId, ProductId = product.Id, RequestId = Guid.NewGuid(),
                     Title = product.Title, Kind = product.Kind, AmountRial = product.PriceRial,
-                    Provider = gateway.IsMock ? "MOCK" : gateway.Sandbox ? "SANDBOX" : "ZARINPAL" };
+                    Provider = gateway.Provider };
                 db.Orders.Add(available);
                 await db.SaveChangesAsync(ct);
             }
@@ -143,13 +152,13 @@ public sealed class CentPayments(CentDbContext db, CentGateway gateway)
             CentModule.Check(product is not null, "محصول در دسترس نیست.", 404);
             CentModule.Check(product!.Kind is "TRAINING" or "SUBSCRIPTION", "برای خرید درس از پیش‌فاکتور استفاده کن.", 409, "subject_quote_required");
             if (product!.Kind == "TRAINING") {
-                CentModule.Check(await db.Trainings.AnyAsync(t => t.Id == product.TrainingId && t.Published, ct), "این آموزش منتشر نشده است.", 404);
-                CentModule.Check(!await db.Entitlements.AnyAsync(e => e.UserId == userId && e.Kind == "TRAINING" && e.TrainingId == product.TrainingId && e.RevokedAt == null, ct),
-                    "این آموزش قبلاً خریداری شده است.", 409, "already_owned");
+                await RequireTrainingForSale(product.TrainingId, ct);
+                await CentSubjectCommerce.CheckCourseNotOwned(db, userId, product.TrainingId, ct);
+                await CentSubjectCommerce.CheckPendingCourseOrder(db, userId, product.TrainingId, ct);
             }
             order = new CentOrder { UserId = userId, ProductId = productId, RequestId = requestId, Title = product.Title,
                 Kind = product.Kind, TrainingId = product.TrainingId, DurationDays = product.DurationDays,
-                AmountRial = product.PriceRial, Provider = gateway.IsMock ? "MOCK" : gateway.Sandbox ? "SANDBOX" : "ZARINPAL" };
+                AmountRial = product.PriceRial, Provider = gateway.Provider };
             db.Orders.Add(order);
             try { await db.SaveChangesAsync(ct); }
             catch (DbUpdateException) {
@@ -159,7 +168,7 @@ public sealed class CentPayments(CentDbContext db, CentGateway gateway)
                 CentModule.Check(order.ProductId == productId, "شناسه درخواست تکراری است.", 409);
             }
         }
-        if (order.Status == "PAID") return new { order.Id, redirectUrl = gateway.ResultUrl(order.Id), order.Status, order.AmountRial };
+        if (order.Status == "PAID") return new { order.Id, redirectUrl = gateway.OrderResultUrl(order), order.Status, order.AmountRial, order.Provider };
         gateway.CheckReady(order.Provider);
         // The same database lock used by completion also serializes authority creation across host instances.
         // Keep the snapshot persisted if the provider fails; retry with the same RequestId.
@@ -169,23 +178,32 @@ public sealed class CentPayments(CentDbContext db, CentGateway gateway)
             if (order.Status != "PAID" && order.Authority is null) {
                 CentModule.Check(await db.Products.AnyAsync(p => p.Id == productId && p.Active, ct), "محصول در دسترس نیست.", 404);
                 if (order.Kind == "TRAINING") {
-                    CentModule.Check(await db.Trainings.AnyAsync(t => t.Id == order.TrainingId && t.Published, ct), "این آموزش منتشر نشده است.", 404);
-                    CentModule.Check(!await db.Entitlements.AnyAsync(e => e.UserId == userId && e.Kind == "TRAINING" && e.TrainingId == order.TrainingId && e.RevokedAt == null, ct),
-                        "این آموزش قبلاً خریداری شده است.", 409, "already_owned");
+                    await RequireTrainingForSale(order.TrainingId, ct);
+                    await CentSubjectCommerce.CheckCourseNotOwned(db, userId, order.TrainingId, ct);
+                    await CentSubjectCommerce.CheckPendingCourseOrder(db, userId, order.TrainingId, ct, order.Id);
                 }
-                var authority = await gateway.Request(order, email, ct);
-                order.Authority = authority;
-                db.PaymentEvents.Add(new CentPaymentEvent { OrderId = order.Id, Action = "REQUEST", Code = 100 });
-                await db.SaveChangesAsync(ct);
+                if (order.Provider == CentGateway.NoPaymentProvider) order = await Fulfill(order, null, ct);
+                else {
+                    order.Authority = await gateway.Request(order, email, ct);
+                    db.PaymentEvents.Add(new CentPaymentEvent { OrderId = order.Id, Action = "REQUEST", Code = 100 });
+                    await db.SaveChangesAsync(ct);
+                }
             }
             await transaction.CommitAsync(ct);
         }
-        if (order.Status == "PAID") return new { order.Id, redirectUrl = gateway.ResultUrl(order.Id), order.Status, order.AmountRial };
+        if (order.Status == "PAID") return new { order.Id, redirectUrl = gateway.OrderResultUrl(order), order.Status, order.AmountRial, order.Provider };
         if (order.Provider == "MOCK") {
             await Confirm(order.Id, ct);
             order = await db.Orders.AsNoTracking().SingleAsync(o => o.Id == order.Id, ct);
         }
-        return new { order.Id, redirectUrl = order.Provider == "MOCK" ? gateway.ResultUrl(order.Id) : gateway.CheckoutUrl(order), order.Status, order.AmountRial };
+        return new { order.Id, redirectUrl = order.Provider == "MOCK" ? gateway.ResultUrl(order.Id) : gateway.CheckoutUrl(order), order.Status, order.AmountRial, order.Provider };
+    }
+
+    private async Task RequireTrainingForSale(Guid? trainingId, CancellationToken ct)
+    {
+        CentModule.Check(await db.Trainings.AnyAsync(t => t.Id == trainingId && t.Published &&
+            db.Courses.Any(c => c.TrainingId == t.Id && c.Active), ct),
+            "آموزش و محتوای مادر آن باید برای فروش فعال باشند.", 404, "training_unavailable");
     }
 
     public async Task<bool> Confirm(Guid orderId, CancellationToken ct)
@@ -213,6 +231,13 @@ public sealed class CentPayments(CentDbContext db, CentGateway gateway)
         if (fresh.Status == "PAID") { await transaction.CommitAsync(ct); db.ChangeTracker.Clear(); return true; }
         CentModule.Check(!await db.Orders.AsNoTracking().AnyAsync(o => o.Id != orderId && o.Provider == order.Provider && o.Reference == verified.Reference, ct),
             "این کد پیگیری قبلاً برای سفارش دیگری ثبت شده است؛ وضعیت پرداخت نیاز به بررسی دارد.", 409, "payment_reference_reused");
+        await Fulfill(fresh, verified.Reference, ct);
+        await transaction.CommitAsync(ct); db.ChangeTracker.Clear(); return true;
+    }
+
+    // Callers hold the per-user database lock while saving the order and access.
+    internal async Task<CentOrder> Fulfill(CentOrder order, string? reference, CancellationToken ct)
+    {
         var now = DateTimeOffset.UtcNow;
         var starts = now;
         if (order.Kind == "SUBSCRIPTION") {
@@ -220,15 +245,19 @@ public sealed class CentPayments(CentDbContext db, CentGateway gateway)
                 .MaxAsync(e => e.ExpiresAt, ct);
             if (currentEnd > starts) starts = currentEnd.Value;
         }
-        await db.Orders.Where(o => o.Id == orderId).ExecuteUpdateAsync(u => u.SetProperty(o => o.Status, "PAID")
-            .SetProperty(o => o.PaidAt, now).SetProperty(o => o.Reference, verified.Reference), ct);
+        order = db.Orders.Local.FirstOrDefault(o => o.Id == order.Id) ?? db.Orders.Attach(order).Entity;
+        order.Status = "PAID";
+        order.PaidAt = reference is null ? null : now;
+        order.Reference = reference;
         if (order.Kind == "SUBJECT_ORDER") await new CentSubjectCommerce(db, gateway).Grant(order, now, ct);
         else if (order.Kind != Exams.CentAdminExamDrafts.PaidKind) {
             CentModule.Check(order.Kind is "TRAINING" or "SUBSCRIPTION", "نوع سفارش معتبر نیست.", 409, "order_integrity_error");
             db.Entitlements.Add(new CentEntitlement { UserId = order.UserId, OrderId = order.Id, TrainingId = order.TrainingId,
                 Kind = order.Kind, StartsAt = starts, ExpiresAt = order.Kind == "SUBSCRIPTION" ? starts.AddDays(order.DurationDays!.Value) : null });
         }
-        await db.SaveChangesAsync(ct); await transaction.CommitAsync(ct); db.ChangeTracker.Clear(); return true;
+        if (reference is null) db.PaymentEvents.Add(new() { OrderId = order.Id, Action = "NO_PAYMENT", Code = 0 });
+        await db.SaveChangesAsync(ct);
+        return order;
     }
 }
 

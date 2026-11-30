@@ -53,7 +53,7 @@ public static class CentAdminConsole
                 availableAssessments = await db.ExamVersions.CountAsync(x => x.Status == "PUBLISHED" && x.AvailableForNewStarts, ct),
                 submittedAttempts = await db.Attempts.CountAsync(x => x.SubmittedAt != null, ct),
                 finance = CentAdminSecurity.Allows(p.FindFirstValue(ClaimTypes.Role), "finance") ? new {
-                    orders = await db.Orders.CountAsync(ct), paid = await db.Orders.CountAsync(x => x.Status == "PAID", ct),
+                    orders = await db.Orders.CountAsync(ct), paid = await db.Orders.CountAsync(x => x.Status == "PAID" && x.Provider != CentGateway.NoPaymentProvider, ct),
                     pending = await db.Orders.CountAsync(x => x.Status == "PENDING", ct),
                     incomeRial = await db.Orders.Where(x => x.Status == "PAID" && x.Provider == "ZARINPAL").SumAsync(x => (long?)x.AmountRial, ct) ?? 0,
                     activeSubscriptions = await db.Entitlements.CountAsync(x => x.Kind == "SUBSCRIPTION" && x.RevokedAt == null && x.StartsAt <= now && x.ExpiresAt > now, ct)
@@ -126,7 +126,11 @@ public static class CentAdminConsole
         admin.MapGet("/products", async (CentDbContext db, CancellationToken ct) => Results.Ok(await db.Products.AsNoTracking().Where(x => x.Kind != Exams.CentAdminExamDrafts.PaidKind).OrderBy(x => x.Title).Take(200).ToListAsync(ct))).RequireAuthorization("CentAdmin:finance");
         admin.MapGet("/product-options", async (CentDbContext db, CancellationToken ct) => Results.Ok(new {
             products = await db.Products.AsNoTracking().Where(x => x.Kind != Exams.CentAdminExamDrafts.PaidKind).OrderBy(x => x.Title).Take(200).ToListAsync(ct),
-            trainings = await db.Trainings.AsNoTracking().OrderBy(x => x.Title).Select(x => new { x.Id, x.Title }).Take(200).ToListAsync(ct)
+            trainings = await db.Trainings.AsNoTracking().OrderBy(x => x.Title).Select(x => new {
+                x.Id, x.Title, x.Published,
+                courseTitle = db.Courses.Where(c => c.TrainingId == x.Id).OrderBy(c => c.Code).Select(c => c.Title).FirstOrDefault(),
+                courseActive = db.Courses.Any(c => c.TrainingId == x.Id && c.Active)
+            }).Take(200).ToListAsync(ct)
         })).RequireAuthorization("CentAdmin:finance");
         admin.MapGet("/subject-offers", async (CentDbContext db, CancellationToken ct) => {
             var rows = await (from offer in db.Set<CentSubjectOffer>().AsNoTracking()
@@ -135,8 +139,11 @@ public static class CentAdminConsole
                 orderby course.SortOrder
                 select new { offer.SubjectId, title = course.Title, offer.ContentReleaseId, offer.Available, offer.ReviewedAt,
                     offer.ReviewedBy, offer.PlansJson, product.PriceRial }).ToListAsync(ct);
+            var saleReady = (await CentSubjectCatalog.Read(db, ct)).Where(course => course.Available)
+                .Select(course => course.SubjectId).ToHashSet();
             return Results.Ok(rows.Select(row => new { row.SubjectId, row.title, row.ContentReleaseId, row.Available, row.ReviewedAt,
-                row.ReviewedBy, plans = CentStorePricing.CoursePlans(row.PlansJson, row.PriceRial) }));
+                row.ReviewedBy, saleReady = saleReady.Contains(row.SubjectId),
+                plans = CentStorePricing.CoursePlans(row.PlansJson, row.PriceRial) }));
         }).RequireAuthorization("CentAdmin:finance");
         admin.MapGet("/training-library", async (int? page, int? size, string? search, CentDbContext db, CancellationToken ct) => {
             var q = Search(search);
@@ -144,6 +151,8 @@ public static class CentAdminConsole
                 db.Documents.Any(d => d.TrainingId == t.Id && d.Title.Contains(q)));
             return Results.Ok(await List(courses.OrderBy(t => t.Title).ThenBy(t => t.Id).Select(t => new {
                 t.Id, t.Title, t.Description, t.IncludedInSubscription, t.Published,
+                courseCode = db.Courses.Where(c => c.TrainingId == t.Id).OrderBy(c => c.Code).Select(c => c.Code).FirstOrDefault(),
+                courseTitle = db.Courses.Where(c => c.TrainingId == t.Id).OrderBy(c => c.Code).Select(c => c.Title).FirstOrDefault(),
                 lessonCount = db.Documents.Count(d => d.TrainingId == t.Id),
                 lastOrder = db.Documents.Where(d => d.TrainingId == t.Id).Max(d => (int?)d.SortOrder)
             }), page, size, ct));
@@ -182,11 +191,12 @@ public static class CentAdminConsole
             var draft = Exams.CentAdminExamDrafts.IsCustom(id) ? Exams.CentExamJson.Read<Exams.CentAdminExamDrafts.Draft>(version!.DefinitionJson) : null;
             return Results.Ok(new { version, draft, attempts = await db.MockAttempts.CountAsync(x => x.ExamVersionId == id, ct) });
         }).RequireAuthorization("CentAdmin:exams");
-        admin.MapGet("/question-bank", async (int? page, int? size, string? search, string? status, string? subject, string? kind, string? topic, CentDbContext db, CancellationToken ct) => {
-            var q = Search(search); return Results.Ok(await List(db.Questions.AsNoTracking().Where(x => (q == "" || x.Text.Contains(q) || x.Topic.Contains(q)) &&
+        admin.MapGet("/question-bank", async (int? page, int? size, string? search, string? status, string? subject, string? kind, string? topic, Guid? topicId, CentDbContext db, CancellationToken ct) => {
+            var q = Search(search); return Results.Ok(await List(db.Questions.AsNoTracking().Where(x => (q == "" || x.Text.Contains(q) || x.Topic.Contains(q) || db.Topics.Any(t => t.Id == x.TopicId && t.Title.Contains(q))) &&
                 (status == null || status == "" || status == "published" && x.Active || status == "draft" && !x.Active) &&
-                (subject == null || x.Subject == subject) && (kind == null || x.Kind == kind) && (topic == null || x.Topic == topic)).OrderBy(x => x.Subject).ThenBy(x => x.Id)
-                .Select(x => new { x.Id, x.Subject, x.Topic, x.TopicId, x.Difficulty, x.Text, x.OptionsJson, x.CorrectAnswer, x.Explanation, x.Kind, x.Active, managedByRelease = x.ImportKey != null }), page, size, ct));
+                (subject == null || x.Subject == subject) && (kind == null || x.Kind == kind) && (topicId == null || x.TopicId == topicId) && (topic == null || x.Topic == topic)).OrderBy(x => x.Subject).ThenBy(x => x.Id)
+                .Select(x => new { x.Id, x.Subject, topic = db.Topics.Where(t => t.Id == x.TopicId).Select(t => t.Title).FirstOrDefault() ?? x.Topic,
+                    x.TopicId, x.Difficulty, x.Text, x.OptionsJson, x.CorrectAnswer, x.Explanation, x.Kind, x.Active, managedByRelease = x.ImportKey != null }), page, size, ct));
         }).RequireAuthorization("CentAdmin:exams");
         admin.MapGet("/curriculum", async (CentDbContext db, CancellationToken ct) => Results.Ok(new {
             courses = await db.Courses.AsNoTracking().OrderBy(x => x.SortOrder).ToListAsync(ct), sources = await db.Sources.CountAsync(ct),

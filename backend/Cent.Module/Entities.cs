@@ -149,7 +149,7 @@ public sealed class CentEntitlement
 public sealed class CentQuestion
 {
     public Guid Id { get; set; } = Guid.NewGuid();
-    public string Subject { get; set; } = "math";
+    public string Subject { get; set; } = "";
     public Guid? TopicId { get; set; }
     public Guid? SourceSectionId { get; set; }
     public Guid? SourceExerciseId { get; set; }

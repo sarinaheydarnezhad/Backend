@@ -14,6 +14,7 @@ internal static class CentAdminManagement
     public sealed record TitleInput(string Title);
     public sealed record ResourceInput(string Title, int SortOrder);
     public sealed record CourseInput(string Title, string EnglishTitle, int SortOrder, bool Active);
+    public sealed record CreateCourseInput(string Code, string Title, string EnglishTitle, int SortOrder, bool Active);
     public sealed record SubscriptionInput(DateTimeOffset StartsAt, DateTimeOffset ExpiresAt);
 
     public static void Map(RouteGroupBuilder admin)
@@ -51,7 +52,7 @@ internal static class CentAdminManagement
         content.MapPut("/resources/{id:guid}", async (Guid id, ResourceInput input, ClaimsPrincipal actor, CentDbContext db, CancellationToken ct) => {
             var document = await Find(db.Documents, id, "منبع", ct);
             document.Title = Required(input.Title, 200, "عنوان منبع");
-            CentModule.Check(input.SortOrder is >= 0 and <= 10000, "ترتیب نمایش باید بین ۰ و ۱۰۰۰۰ باشد.");
+            CentModule.Check(input.SortOrder is >= -1 and <= 10000, "ترتیب نمایش باید بین منفی ۱ و ۱۰۰۰۰ باشد.");
             document.SortOrder = input.SortOrder;
             return await Save(db, actor, "UPDATE_DOCUMENT", id, ct);
         });
@@ -67,12 +68,28 @@ internal static class CentAdminManagement
             await tx.CommitAsync(ct);
             return Results.NoContent();
         });
+        content.MapPost("/curriculum/courses", async (CreateCourseInput input, ClaimsPrincipal actor, CentDbContext db, CancellationToken ct) => {
+            var code = input.Code?.Trim().ToLowerInvariant();
+            CentModule.Check(code is { Length: > 0 and <= 24 } && char.IsAsciiLetterLower(code[0]) &&
+                code.All(c => char.IsAsciiLetterLower(c) || char.IsAsciiDigit(c) || c == '-'),
+                "شناسه محتوا باید با حرف انگلیسی شروع شود و فقط حروف انگلیسی، عدد و خط تیره داشته باشد.");
+            var course = new CentCourse { Code = code!, Title = Required(input.Title, 256, "عنوان درس"),
+                EnglishTitle = input.EnglishTitle?.Trim() ?? "", SortOrder = input.SortOrder, Active = input.Active };
+            CentModule.Check(course.EnglishTitle.Length <= 256 && course.SortOrder is >= -1 and <= 10000,
+                "عنوان انگلیسی یا ترتیب نمایش معتبر نیست.");
+            await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+            CentModule.Check(!await db.Courses.AnyAsync(c => c.Code == code, ct), "شناسه محتوا قبلاً ثبت شده است.", 409);
+            db.Courses.Add(course);
+            await Save(db, actor, $"CREATE_COURSE:{code}", Guid.Empty, ct);
+            await transaction.CommitAsync(ct);
+            return Results.Ok(course);
+        });
         content.MapPut("/curriculum/courses/{code}", async (string code, CourseInput input, ClaimsPrincipal actor, CentDbContext db, CancellationToken ct) => {
             var course = await Find(db.Courses, code, "درس", ct);
             course.Title = Required(input.Title, 256, "عنوان درس");
             CentModule.Check(input.EnglishTitle is { Length: <= 256 }, "عنوان انگلیسی باید حداکثر ۲۵۶ نویسه باشد.");
             course.EnglishTitle = input.EnglishTitle.Trim();
-            CentModule.Check(input.SortOrder is >= 0 and <= 10000, "ترتیب نمایش باید بین ۰ و ۱۰۰۰۰ باشد.");
+            CentModule.Check(input.SortOrder is >= -1 and <= 10000, "ترتیب نمایش باید بین منفی ۱ و ۱۰۰۰۰ باشد.");
             course.SortOrder = input.SortOrder;
             course.Active = input.Active;
             return await Save(db, actor, $"UPDATE_COURSE:{course.Code}", Guid.Empty, ct);

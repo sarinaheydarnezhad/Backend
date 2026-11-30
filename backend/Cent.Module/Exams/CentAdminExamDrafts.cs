@@ -20,7 +20,7 @@ internal static class CentAdminExamDrafts
     internal static Guid ProductId(string id) => Guid.ParseExact(id[IdPrefix.Length..], "N");
     internal static bool HasProductId(string id) => IsCustom(id) && Guid.TryParseExact(id[IdPrefix.Length..], "N", out _);
 
-    internal sealed record Section(string SubjectId, string? Topic, int QuestionCount, int DurationMinutes);
+    internal sealed record Section(string SubjectId, string? Topic, int QuestionCount, int DurationMinutes, Guid? TopicId = null);
     internal sealed record Template(string Kind, int Revision, Section[] Sections);
     internal sealed record Draft(string Label, int? DurationMinutes, DraftQuestion[] Questions, Template? Template = null,
         long PriceRial = 0, long? DiscountPriceRial = null, bool SubscriptionOnly = false);
@@ -61,19 +61,21 @@ internal static class CentAdminExamDrafts
         if (row is not null) return CentExamJson.Read<Template>(row.DefinitionJson);
         var sections = kind == "simulator"
             ? CentExamBlueprints.Current.Sections.Select(s => new Section(s.SubjectId, null, s.QuestionCount, s.DurationSeconds / 60)).ToArray()
-            : [new Section("math", null, 10, 30)];
+            : (await db.Courses.AsNoTracking().Where(c => c.Active).OrderBy(c => c.SortOrder).ThenBy(c => c.Code)
+                .Select(c => c.Code).Take(1).ToArrayAsync(ct)).Select(code => new Section(code, null, 10, 30)).ToArray();
         return new(kind, 0, sections);
     }
 
     private static async Task<IResult> SaveTemplate(string kind, Template input, ClaimsPrincipal actor, CentDbContext db, CancellationToken ct)
     {
         CentModule.Check(ValidKind(kind) && kind == input.Kind, "کاربرد آزمون معتبر نیست.");
-        CentModule.Check(input.Sections is { Length: > 0 and <= 6 } &&
-            input.Sections.All(s => s is not null && Curriculum.CurriculumIdentity.Courses.Any(c => c.Code == s.SubjectId) &&
+        CentModule.Check(input.Sections is { Length: > 0 and <= 20 } &&
+            input.Sections.All(s => s is not null && !string.IsNullOrWhiteSpace(s.SubjectId) &&
                 s.QuestionCount is > 0 and <= 100 && s.DurationMinutes is > 0 and <= 240 && (s.Topic?.Length ?? 0) <= 500) &&
             input.Sections.Select(s => s.SubjectId).Distinct().Count() == input.Sections.Length &&
             input.Sections.Sum(s => s.QuestionCount) <= 100,
             "درس‌های بخش‌ها باید متفاوت باشند. تعداد کل سؤال‌ها حداکثر ۱۰۰ و زمان هر بخش ۱ تا ۲۴۰ دقیقه است.");
+        await ValidateCourseLinks(input.Sections, db, ct);
         var id = TemplatePrefix + kind;
         await using var transaction = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct);
         var row = await db.ExamVersions.SingleOrDefaultAsync(v => v.Id == id, ct);
@@ -105,16 +107,32 @@ internal static class CentAdminExamDrafts
         return await Snapshot(label, template, input.Sections, db, ct);
     }
 
+    private static async Task<Dictionary<string, string>> ValidateCourseLinks(Section[] sections, CentDbContext db, CancellationToken ct)
+    {
+        var codes = sections.Select(s => s.SubjectId).ToArray();
+        var courses = await db.Courses.AsNoTracking().Where(c => c.Active && codes.Contains(c.Code))
+            .ToDictionaryAsync(c => c.Code, c => c.Title, ct);
+        CentModule.Check(codes.All(courses.ContainsKey), "یکی از درس‌های ساختار آزمون معتبر یا فعال نیست.");
+        var topicIds = sections.Where(s => s.TopicId.HasValue).Select(s => s.TopicId!.Value).ToArray();
+        if (topicIds.Length > 0) {
+            var topics = await db.Topics.AsNoTracking().Where(t => topicIds.Contains(t.Id)).ToDictionaryAsync(t => t.Id, ct);
+            CentModule.Check(sections.All(s => s.TopicId is null || topics.TryGetValue(s.TopicId.Value, out var topic) && topic.CourseCode == s.SubjectId),
+                "موضوع با درس انتخاب‌شده سازگار نیست.");
+        }
+        return courses;
+    }
+
     private static async Task<Draft> Snapshot(string label, Template template, Selection[]? selected, CentDbContext db, CancellationToken ct)
     {
         CentModule.Check(selected is not null && selected.Length == template.Sections.Length &&
             selected.All(s => s is not null && s.QuestionIds is not null) &&
             selected.Select(s => s.SubjectId).SequenceEqual(template.Sections.Select(s => s.SubjectId)),
             "بخش‌های آزمون باید با ساختار انتخاب‌شده مطابقت داشته باشند.");
+        var courseTitles = await ValidateCourseLinks(template.Sections, db, ct);
         var ids = new HashSet<Guid>();
         foreach (var (section, selection) in template.Sections.Zip(selected!)) {
             CentModule.Check(selection.QuestionIds.Length == section.QuestionCount,
-                $"بخش {SubjectLabel(section.SubjectId)} باید دقیقاً {section.QuestionCount} سؤال داشته باشد.");
+                $"بخش {courseTitles[section.SubjectId]} باید دقیقاً {section.QuestionCount} سؤال داشته باشد.");
             CentModule.Check(selection.QuestionIds.All(id => id != Guid.Empty && ids.Add(id)),
                 "هر سؤال بانک فقط یک بار می‌تواند به آزمون اضافه شود.");
         }
@@ -123,25 +141,20 @@ internal static class CentAdminExamDrafts
         foreach (var (section, selection) in template.Sections.Zip(selected!)) {
             foreach (var id in selection.QuestionIds) {
                 CentModule.Check(bank.TryGetValue(id, out var source) && source.Subject == section.SubjectId &&
-                    source.Kind == template.Kind && (section.Topic is null || source.Topic == section.Topic),
-                    $"یکی از سؤال‌های بخش {SubjectLabel(section.SubjectId)} در بانک پیدا نشد یا کاربرد یا موضوع آن مطابقت ندارد.", 409, "question_unavailable");
+                    source.Kind == template.Kind && (section.TopicId is { } topicId ? source.TopicId == topicId : section.Topic is null || source.Topic == section.Topic),
+                    $"یکی از سؤال‌های بخش {courseTitles[section.SubjectId]} در بانک پیدا نشد یا کاربرد یا موضوع آن مطابقت ندارد.", 409, "question_unavailable");
                 var options = CentExamJson.Read<string[]>(source!.OptionsJson);
                 CentModule.Check(!string.IsNullOrWhiteSpace(source.Text) && options is { Length: >= 2 } &&
                     source.CorrectAnswer >= 0 && source.CorrectAnswer < options.Length &&
                     options.All(option => !string.IsNullOrWhiteSpace(option)) &&
                     options.Select(option => option.Trim()).Distinct(StringComparer.Ordinal).Count() == options.Length,
-                    $"متن یا گزینه‌های یکی از سؤال‌های بخش {SubjectLabel(section.SubjectId)} معتبر نیست.");
+                    $"متن یا گزینه‌های یکی از سؤال‌های بخش {courseTitles[section.SubjectId]} معتبر نیست.");
                 questions.Add(new(id, id, source.Text, options, source.CorrectAnswer, source.Explanation,
                     source.FigureSvg, source.Subject, source.TopicId));
             }
         }
         return new(label, template.Sections.Sum(s => s.DurationMinutes), questions.ToArray(), template);
     }
-
-    private static string SubjectLabel(string id) => id switch {
-        "reading" => "درک مطلب", "math" => "ریاضی", "logic" => "استدلال بر متن و داده",
-        "biology" => "زیست‌شناسی", "chemistry" => "شیمی", "physics" => "فیزیک", _ => id
-    };
 
     private static async Task<IResult> Save(string id, Input input, bool create, ClaimsPrincipal actor, CentDbContext db, CancellationToken ct)
     {

@@ -10,7 +10,7 @@ namespace Cent.Module;
 
 public static class CentAdminEndpoints
 {
-    public sealed record TrainingInput(string Title, string Description, bool IncludedInSubscription, bool Published);
+    public sealed record TrainingInput(string Title, string Description, bool IncludedInSubscription, bool Published, string? CourseCode = null);
     public sealed record ProductInput(string Title, string Kind, Guid? TrainingId, long PriceRial, int? DurationDays, bool Active);
     public sealed record DocumentInput(Guid TrainingId, string Title, int PageCount, int SortOrder, Guid? ReplaceDocumentId = null);
     public sealed record SectionInput(string Title, int StartPage);
@@ -25,12 +25,30 @@ public static class CentAdminEndpoints
             trainings = await db.Trainings.AsNoTracking().OrderBy(t => t.Title).Take(200).ToListAsync(ct),
             documents = await db.Documents.AsNoTracking().OrderBy(d => d.SortOrder).Take(500).ToListAsync(ct)
         }));
+        admin.MapGet("/training-parents", async (CentDbContext db, CancellationToken ct) => Results.Ok(
+            await db.Courses.AsNoTracking().OrderBy(c => c.SortOrder).ThenBy(c => c.Code)
+                .Select(c => new { c.Code, c.Title, c.TrainingId,
+                    trainingTitle = db.Trainings.Where(t => t.Id == c.TrainingId).Select(t => t.Title).FirstOrDefault()
+                }).ToArrayAsync(ct)));
         admin.MapPut("/trainings/{id:guid}", async (Guid id, TrainingInput input, ClaimsPrincipal p, CentDbContext db, CancellationToken ct) => {
             CentModule.Check(id != Guid.Empty && !string.IsNullOrWhiteSpace(input.Title) && input.Title.Length <= 200 && input.Description is { Length: <= 8000 }, "عنوان یا توضیح آموزش معتبر نیست.");
+            await using var transaction = input.CourseCode is null ? null :
+                await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct);
+            if (input.CourseCode is { } code) {
+                var course = await db.Courses.SingleOrDefaultAsync(c => c.Code == code, ct);
+                CentModule.Check(course is not null, "محتوای مادر پیدا نشد.", 404);
+                CentModule.Check(course!.TrainingId is null || course.TrainingId == id,
+                    "این محتوا قبلاً به یک آموزش وصل شده است.", 409, "course_already_linked");
+                CentModule.Check(!await db.Courses.AnyAsync(c => c.TrainingId == id && c.Code != course.Code, ct),
+                    "این آموزش قبلاً به محتوای دیگری وصل شده است.", 409, "training_already_linked");
+                course.TrainingId = id;
+            }
             var row = await db.Trainings.SingleOrDefaultAsync(t => t.Id == id, ct);
             if (row is null) { row = new CentTraining { Id = id }; db.Trainings.Add(row); }
             row.Title = input.Title.Trim(); row.Description = input.Description.Trim(); row.IncludedInSubscription = input.IncludedInSubscription; row.Published = input.Published;
-            Audit(db, p, "SAVE_TRAINING", id); await db.SaveChangesAsync(ct); return Results.Ok(row);
+            Audit(db, p, "SAVE_TRAINING", id); await db.SaveChangesAsync(ct);
+            if (transaction is not null) await transaction.CommitAsync(ct);
+            return Results.Ok(row);
         });
         group.MapPut("/admin/products/{id:guid}", async (Guid id, ProductInput input, ClaimsPrincipal p, CentDbContext db, CancellationToken ct) => {
             CentModule.Check(id != Guid.Empty && !string.IsNullOrWhiteSpace(input.Title) && input.Title.Length <= 200 && input.PriceRial is > 0 and <= 1_000_000_000_000,
@@ -38,7 +56,11 @@ public static class CentAdminEndpoints
             CentModule.Check((input.Kind == "TRAINING" && input.TrainingId is not null && input.DurationDays is null) ||
                 (input.Kind == "SUBSCRIPTION" && input.TrainingId is null && input.DurationDays is >= 1 and <= 366), "نوع دسترسی معتبر نیست.");
             if (input.TrainingId is not null) CentModule.Check(await db.Trainings.AnyAsync(t => t.Id == input.TrainingId, ct), "آموزش پیدا نشد.", 404);
+            if (input.Active && input.Kind == "TRAINING")
+                CentModule.Check(await db.Courses.AnyAsync(c => c.TrainingId == input.TrainingId, ct),
+                    "ابتدا آموزش را در منابع آموزشی به محتوای مادر وصل کنید.", 409, "training_parent_required");
             var row = await db.Products.SingleOrDefaultAsync(x => x.Id == id, ct);
+            CentModule.Check(row?.Kind != "SUBJECT", "قیمت درس را در بخش قیمت و مدت دسترسی دوره‌های تکی ویرایش کنید.", 409);
             CentModule.Check(row?.Kind != Exams.CentAdminExamDrafts.PaidKind, "قیمت تک‌آزمون هنگام انتشار آزمون تعیین می‌شود.", 409);
             if (row is null) { row = new CentProduct { Id = id }; db.Products.Add(row); }
             CentModule.Check(!await db.Orders.AnyAsync(o => o.ProductId == id, ct) || (row.Kind == input.Kind && row.TrainingId == input.TrainingId),

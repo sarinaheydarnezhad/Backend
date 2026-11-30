@@ -24,13 +24,21 @@ public sealed class CentAccess(CentDbContext db, Microsoft.Extensions.Configurat
             db.Courses.Any(c => c.Code == src.CourseCode && c.TrainingId == training))).Select(s => new { s.Id, s.SourceId }).ToListAsync(ct);
         return sections.GroupBy(s => s.SourceId).Where(g => g.All(s => reviewed.Contains(s.Id))).Select(g => g.Key).ToHashSet();
     }
-    public async Task<bool> HasSubject(Guid userId, string subjectId, CancellationToken ct)
+    private IQueryable<CentSubjectAccess> ActiveSubjectAccess(Guid userId)
     {
         var now = DateTimeOffset.UtcNow;
-        return await (from a in db.Set<CentSubjectAccess>() join e in db.Entitlements on a.EntitlementId equals e.Id
-            where a.UserId == userId && a.SubjectId == subjectId && a.RevokedAt == null && e.RevokedAt == null &&
-                a.StartsAt <= now && (a.ExpiresAt == null || a.ExpiresAt > now) select a.Id).AnyAsync(ct);
+        return from a in db.Set<CentSubjectAccess>() join e in db.Entitlements on a.EntitlementId equals e.Id
+            where a.UserId == userId && a.RevokedAt == null && e.RevokedAt == null &&
+                a.StartsAt <= now && (a.ExpiresAt == null || a.ExpiresAt > now) select a;
     }
+
+    public Task<bool> HasSubject(Guid userId, string subjectId, CancellationToken ct) =>
+        ActiveSubjectAccess(userId).AnyAsync(a => a.SubjectId == subjectId, ct);
+
+    internal Task<bool> HasPublishedCourseAccess(Guid userId, Guid trainingId, CancellationToken ct) =>
+        (from a in ActiveSubjectAccess(userId) join c in db.Courses on a.SubjectId equals c.Code
+            where c.TrainingId == trainingId && a.ContentReleaseId == CentSubjectCatalog.PublishedCourseContent
+            select a.Id).AnyAsync(ct);
     public async Task<bool> HasSubscription(Guid userId, CancellationToken ct)
     {
         var now = DateTimeOffset.UtcNow;
@@ -59,9 +67,8 @@ public sealed class CentAccess(CentDbContext db, Microsoft.Extensions.Configurat
         var legacy = await db.Entitlements.AnyAsync(e => e.UserId == userId && e.RevokedAt == null && e.StartsAt <= now &&
             (e.ExpiresAt == null || e.ExpiresAt > now) && ((e.Kind == "TRAINING" && e.TrainingId == document.TrainingId) ||
             (e.Kind == "SUBSCRIPTION" && db.Trainings.Any(t => t.Id == document.TrainingId && t.IncludedInSubscription))), ct);
-        if (!legacy && !review.Contains(document.Id)) {
-            // New subject sales include reviewed released sources only. Never
-            // turn ownership of a subject into access to an unrelated draft.
+        if (!legacy && !review.Contains(document.Id) && !await HasPublishedCourseAccess(userId, document.TrainingId, ct)) {
+            // Existing release-scoped orders retain their original document access.
             var sources = await ReviewedSources(userId, document.TrainingId, ct);
             CentModule.Check(document.SourceId is { } source && sources.Contains(source),
                 "این منبع هنوز بازبینی نهایی نشده است.", 403, "content_review_pending");
@@ -78,15 +85,24 @@ public static class CentContentEndpoints
     public static void MapCentContent(this RouteGroupBuilder group)
     {
         group.MapGet("/catalog", async (CentDbContext db, CancellationToken ct) => {
-            var subjects = await CentSubjectCatalog.Read(db, ct);
+            var subjects = await CentSubjectCatalog.Read(db, ct, activeOnly: true);
             var ids = subjects.Select(s => s.TrainingId).ToArray();
             var trainings = await db.Trainings.AsNoTracking().Where(t => t.Published && ids.Contains(t.Id)).OrderBy(t => t.Title).ToListAsync(ct);
-            var products = await db.Products.AsNoTracking().Where(p => p.Active && (p.Kind == "SUBSCRIPTION" || p.Kind == "SUBJECT" && ids.Contains(p.TrainingId))).ToListAsync(ct);
+            var pricedSubjects = subjects.Where(s => s.Available && s.Plans.Length > 0 && s.ProductId.HasValue)
+                .ToDictionary(s => s.ProductId!.Value);
+            var pricedIds = pricedSubjects.Keys.ToArray();
+            var publishedTrainingIds = trainings.Select(t => (Guid?)t.Id).ToArray();
+            var products = (await db.Products.AsNoTracking().Where(p => p.Active &&
+                (p.Kind == "SUBSCRIPTION" || p.Kind == "SUBJECT" && pricedIds.Contains(p.Id) ||
+                    p.Kind == "TRAINING" && publishedTrainingIds.Contains(p.TrainingId))).ToArrayAsync(ct)).Select(p => {
+                    var subject = pricedSubjects.GetValueOrDefault(p.Id);
+                    return new { p.Id, p.Kind, p.TrainingId, p.DurationDays, p.Active,
+                        Title = subject?.Title ?? p.Title, PriceRial = subject?.PriceRial ?? p.PriceRial };
+                });
             var bundles = await db.Set<CentRecommendedBundle>().AsNoTracking().Where(b => b.Active).ToListAsync(ct);
-            var packages = (await CentStorePricing.Packages(db, ct)).Where(p => p.Active &&
-                p.SubjectIds.All(id => subjects.Any(s => s.SubjectId == id && s.Available)));
+            var packages = (await CentStorePricing.Packages(db, ct)).Where(p => p.Active).ToArray();
             return Results.Ok(new { trainings, products, subjects, packages, bundles = bundles.Where(b => b.PlansJson is null).Select(b => new { b.Id, b.Title, subjectIds = System.Text.Json.JsonSerializer.Deserialize<string[]>(b.SubjectsJson), b.Rationale }),
-                currency = "IRR", accessMonths = 12, basePriceRial = CentSubjectPricing.BaseRial, pricingVersion = CentSubjectPricing.Version });
+                currency = "IRR", accessMonths = 12, pricingVersion = CentSubjectPricing.Version });
         });
         var me = group.MapGroup("/me").RequireAuthorization("CentUser");
         me.MapGet("/library", async (ClaimsPrincipal p, CentDbContext db, CentAccess access, CancellationToken ct) => {
@@ -113,8 +129,10 @@ public static class CentContentEndpoints
             foreach (var t in trainings.Where(t => readable.Contains(t.Id))) {
                 var legacy = grants.Any(e => e.RevokedAt == null && e.StartsAt <= now && (e.ExpiresAt == null || e.ExpiresAt > now) &&
                     ((e.Kind == "TRAINING" && e.TrainingId == t.Id) || (e.Kind == "SUBSCRIPTION" && t.IncludedInSubscription)));
-                var sources = legacy ? [] : await access.ReviewedSources(userId, t.Id, ct);
-                readableDocuments.AddRange(documents.Where(d => d.TrainingId == t.Id && (legacy || localReview.Contains(d.Id) || d.SourceId is { } src && sources.Contains(src))).Select(d => d.Id));
+                var allPublished = legacy || await access.HasPublishedCourseAccess(userId, t.Id, ct);
+                var sources = allPublished ? [] : await access.ReviewedSources(userId, t.Id, ct);
+                readableDocuments.AddRange(documents.Where(d => d.TrainingId == t.Id &&
+                    (allPublished || localReview.Contains(d.Id) || d.SourceId is { } src && sources.Contains(src))).Select(d => d.Id));
             }
             var subjectAccess = await (from a in db.Set<CentSubjectAccess>().AsNoTracking() join e in db.Entitlements on a.EntitlementId equals e.Id
                 where a.UserId == userId select new { a.Id, a.SubjectId, a.StartsAt, a.ExpiresAt, revokedAt = a.RevokedAt ?? e.RevokedAt }).ToListAsync(ct);

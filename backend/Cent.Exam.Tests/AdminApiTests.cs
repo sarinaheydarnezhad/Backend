@@ -59,6 +59,144 @@ public sealed class AdminApiTests
     private static async Task<JsonElement> Json(HttpResponseMessage response) { response.EnsureSuccessStatusCode(); return JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.Clone(); }
 
     [Fact]
+    public async Task Parent_course_controls_visibility_and_checkout_for_linked_training()
+    {
+        await using var f = await Host.Create();
+        const string root = "/api/cent/v1";
+        var parent = new { code = "custom-math", title = "Math", englishTitle = "Math", sortOrder = 0, active = true };
+        var trainingId = Guid.NewGuid();
+        var productId = Guid.NewGuid();
+        f.As("SuperAdmin");
+        (await f.Client.PostAsJsonAsync($"{root}/admin/curriculum/courses", parent)).EnsureSuccessStatusCode();
+        var parents = await Json(await f.Client.GetAsync($"{root}/admin/training-parents"));
+        Assert.Equal(parent.code, Assert.Single(parents.EnumerateArray()).GetProperty("code").GetString());
+        var training = new { title = "aaa", description = "", includedInSubscription = false, published = true, courseCode = parent.code };
+        (await f.Client.PutAsJsonAsync($"{root}/admin/trainings/{trainingId}", training)).EnsureSuccessStatusCode();
+        parents = await Json(await f.Client.GetAsync($"{root}/admin/training-parents"));
+        var occupied = Assert.Single(parents.EnumerateArray());
+        Assert.Equal(trainingId, occupied.GetProperty("trainingId").GetGuid());
+        Assert.Equal(training.title, occupied.GetProperty("trainingTitle").GetString());
+        Assert.Equal(HttpStatusCode.Conflict,
+            (await f.Client.PutAsJsonAsync($"{root}/admin/trainings/{Guid.NewGuid()}", training with { title = "Different training" })).StatusCode);
+        var library = await Json(await f.Client.GetAsync($"{root}/admin/training-library?search=aaa"));
+        Assert.Equal(parent.code, Assert.Single(library.GetProperty("items").EnumerateArray()).GetProperty("courseCode").GetString());
+        var product = new { title = "aaa", kind = "TRAINING", trainingId, priceRial = 100_000, active = true };
+        (await f.Client.PutAsJsonAsync($"{root}/admin/products/{productId}", product)).EnsureSuccessStatusCode();
+        var document = new CentDocument { TrainingId = trainingId, Title = "Uploaded lesson", Published = true, PageCount = 1 };
+        await f.WithDb(async db => { db.Documents.Add(document); await db.SaveChangesAsync(); });
+        var curriculum = await Json(await f.Client.GetAsync($"{root}/curriculum"));
+        Assert.Equal(parent.code, Assert.Single(curriculum.GetProperty("documents").EnumerateArray()).GetProperty("courseCode").GetString());
+
+        f.As("STUDENT");
+        var catalog = await Json(await f.Client.GetAsync($"{root}/catalog"));
+        Assert.Contains(catalog.GetProperty("products").EnumerateArray(), item => item.GetProperty("id").GetGuid() == productId);
+        var request = new { productId, requestId = Guid.NewGuid() };
+        var saved = await Json(await f.Client.PostAsJsonAsync($"{root}/checkout", request));
+        Assert.Equal("PAID", saved.GetProperty("status").GetString());
+
+        f.As("SuperAdmin");
+        (await f.Client.PutAsJsonAsync($"{root}/admin/curriculum/courses/{parent.code}", parent with { active = false })).EnsureSuccessStatusCode();
+        catalog = await Json(await f.Client.GetAsync($"{root}/catalog"));
+        Assert.DoesNotContain(catalog.GetProperty("products").EnumerateArray(), item => item.GetProperty("id").GetGuid() == productId);
+        f.As("ContentManager");
+        Assert.Equal(HttpStatusCode.NotFound, (await f.Client.PostAsJsonAsync($"{root}/checkout", request with { requestId = Guid.NewGuid() })).StatusCode);
+        f.As("STUDENT");
+        Assert.Equal(HttpStatusCode.OK, (await f.Client.GetAsync($"{root}/documents/{document.Id}")).StatusCode);
+    }
+
+    [Fact]
+    public async Task Published_admin_resources_can_be_sold_with_timed_pricing_without_a_curriculum_import()
+    {
+        await using var f = await Host.Create();
+        f.Configuration["Cent:Payments:AllowDevelopmentMock"] = "false";
+        const string root = "/api/cent/v1";
+        const string admin = root + "/admin";
+        const string code = "custom-course";
+        var trainingId = Guid.NewGuid();
+        var offerPath = $"{admin}/subject-offers/{code}";
+        f.As("ContentManager");
+        (await f.Client.PostAsJsonAsync($"{admin}/curriculum/courses",
+            new { code, title = "Custom course", englishTitle = "Custom course", sortOrder = 0, active = true })).EnsureSuccessStatusCode();
+        (await f.Client.PutAsJsonAsync($"{admin}/trainings/{trainingId}",
+            new { title = "Training", description = "", includedInSubscription = false, published = true, courseCode = code })).EnsureSuccessStatusCode();
+        var documentId = (await Json(await f.Client.PostAsJsonAsync($"{admin}/documents",
+            new { trainingId, title = "Uploaded lesson", pageCount = 1, sortOrder = 0 }))).GetProperty("id").GetGuid();
+
+        f.As("FinanceManager");
+        (await f.Client.PostAsJsonAsync($"{admin}/subject-offers/prepare", new { })).EnsureSuccessStatusCode();
+        (await f.Client.PutAsJsonAsync($"{offerPath}/pricing",
+            new { plans = new[] { new { months = 3, priceRial = 100_000 } } })).EnsureSuccessStatusCode();
+        (await f.Client.PutAsJsonAsync(offerPath, new { available = true })).EnsureSuccessStatusCode();
+        async Task<JsonElement> Subject() => Assert.Single((await Json(await f.Client.GetAsync($"{root}/catalog")))
+            .GetProperty("subjects").EnumerateArray());
+        Assert.False((await Subject()).GetProperty("available").GetBoolean());
+
+        f.As("ContentManager");
+        byte[] page = [82, 73, 70, 70, 12, 0, 0, 0, 87, 69, 66, 80, 0, 0, 0, 0, 0, 0, 0, 0];
+        using var image = new ByteArrayContent(page);
+        image.Headers.ContentType = new MediaTypeHeaderValue("image/webp");
+        (await f.Client.PutAsync($"{admin}/documents/{documentId}/pages/1?width=100&height=100", image)).EnsureSuccessStatusCode();
+        (await f.Client.PostAsJsonAsync($"{admin}/documents/{documentId}/publish",
+            new { sections = new[] { new { title = "Lesson", startPage = 1 } } })).EnsureSuccessStatusCode();
+
+        f.As("STUDENT");
+        var subject = await Subject();
+        Assert.True(subject.GetProperty("available").GetBoolean());
+        Assert.Equal(1, subject.GetProperty("published").GetProperty("lessons").GetInt32());
+        Assert.Equal(0, subject.GetProperty("reviewed").GetProperty("lessons").GetInt32());
+        Assert.Equal(HttpStatusCode.Forbidden, (await f.Client.GetAsync($"{root}/documents/{documentId}")).StatusCode);
+        var quote = await Json(await f.Client.PostAsJsonAsync($"{root}/cart-quotes",
+            new { items = new[] { new { id = code, months = 3, isPackage = false } } }));
+        Assert.Equal(100_000, quote.GetProperty("payableRial").GetInt64());
+        var order = await Json(await f.Client.PostAsJsonAsync($"{root}/subject-checkout",
+            new { quoteId = quote.GetProperty("id").GetGuid(), requestId = Guid.NewGuid(), acceptRenewal = false }));
+        Assert.Equal("PAID", order.GetProperty("status").GetString());
+        var library = await Json(await f.Client.GetAsync($"{root}/me/library"));
+        Assert.Equal(documentId, Assert.Single(library.GetProperty("readableDocumentIds").EnumerateArray()).GetGuid());
+        Assert.Equal(HttpStatusCode.OK, (await f.Client.GetAsync($"{root}/documents/{documentId}")).StatusCode);
+
+        f.As("FinanceManager");
+        (await f.Client.PutAsJsonAsync(offerPath, new { available = false })).EnsureSuccessStatusCode();
+        Assert.False((await Subject()).GetProperty("available").GetBoolean());
+        f.As("STUDENT");
+        Assert.Equal(HttpStatusCode.OK, (await f.Client.GetAsync($"{root}/documents/{documentId}")).StatusCode);
+    }
+
+    [Fact]
+    public async Task Storefront_lists_active_packages_while_course_sales_are_pending()
+    {
+        await using var f = await Host.Create();
+        const string root = "/api/cent/v1";
+        var subjects = new[] { "math", "physics" };
+        await f.WithDb(async db => {
+            foreach (var code in subjects) {
+                var training = new CentTraining { Title = code, Published = true };
+                db.AddRange(training, new CentCourse { Code = code, Title = code, TrainingId = training.Id });
+            }
+            await db.SaveChangesAsync();
+            await CentSubjectCatalog.PrepareOffers(db);
+        });
+        f.As("FinanceManager");
+        var active = Guid.NewGuid();
+        var input = new { title = "Visible package", subjectIds = subjects, active = true,
+            plans = new[] { new { months = 12, priceRial = 200_000 } } };
+        (await f.Client.PutAsJsonAsync($"{root}/admin/store-packages/{active}", input)).EnsureSuccessStatusCode();
+        (await f.Client.PutAsJsonAsync($"{root}/admin/store-packages/{Guid.NewGuid()}", input with { active = false })).EnsureSuccessStatusCode();
+
+        f.As(null);
+        var catalog = await Json(await f.Client.GetAsync($"{root}/catalog"));
+        Assert.All(catalog.GetProperty("subjects").EnumerateArray(), course => Assert.False(course.GetProperty("available").GetBoolean()));
+        var package = Assert.Single(catalog.GetProperty("packages").EnumerateArray());
+        Assert.Equal(active, package.GetProperty("id").GetGuid());
+        Assert.Equal(input.title, package.GetProperty("title").GetString());
+
+        f.As("STUDENT");
+        var result = await f.Client.PostAsJsonAsync($"{root}/cart-quotes",
+            new { items = new[] { new { id = active.ToString(), months = 12, isPackage = true } } });
+        Assert.Equal(HttpStatusCode.Conflict, result.StatusCode);
+    }
+
+    [Fact]
     public async Task Courses_list_their_own_lessons_and_pdf_replacement_preserves_the_published_resource()
     {
         await using var f = await Host.Create();
@@ -442,12 +580,24 @@ public sealed class AdminApiTests
     {
         await using var f = await Host.Create();
         f.As("SuperAdmin");
+        var course = new CentCourse { Code = "statistics", Title = "Statistics" };
+        var source = new CentSource { Id = Guid.NewGuid(), CourseCode = course.Code, ImportKey = "statistics:source" };
+        var chapter = new CentChapter { Id = Guid.NewGuid(), SourceId = source.Id, CourseCode = course.Code, ImportKey = "statistics:chapter" };
+        var topic = new CentTopic { Id = Guid.NewGuid(), ChapterId = chapter.Id, CourseCode = course.Code, ImportKey = "statistics:topic", Title = "Probability" };
+        await f.WithDb(async db => {
+            db.AddRange(course, source, chapter, topic, new CentCourse { Code = "math", Title = "Mathematics" });
+            await db.SaveChangesAsync();
+        });
+        var directory = await Json(await f.Client.GetAsync("/api/cent/v1/courses?includeTopics=true"));
+        Assert.Contains(directory.GetProperty("courses").EnumerateArray(), item => item.GetProperty("title").GetString() == course.Title);
+        Assert.Equal(course.Code, Assert.Single(directory.GetProperty("topics").EnumerateArray()).GetProperty("courseCode").GetString());
         var id = Guid.NewGuid();
         var path = $"/api/cent/v1/admin/questions/{id}";
-        var input = new { subject = "math", topic = "Manual", difficulty = "easy", text = "Question",
+        var input = new { subject = course.Code, topicId = topic.Id, topic = "Manual", difficulty = "easy", text = "Question",
             options = new[] { "A", "B", "C" }, correctAnswer = 0, explanation = "Explanation", kind = "diagnostic", active = true };
         Assert.Equal(HttpStatusCode.BadRequest, (await f.Client.PutAsJsonAsync(path, input with { options = ["A", "B"] })).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await f.Client.PutAsJsonAsync(path, input with { options = ["A", "B", " "] })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await f.Client.PutAsJsonAsync(path, input with { subject = "math" })).StatusCode);
         (await f.Client.PutAsJsonAsync(path, input)).EnsureSuccessStatusCode();
         var edited = input with { text = "Changed", options = ["A", "B", "C", "D", "E", "F", "G"], correctAnswer = 6, kind = "simulator" };
         Assert.Equal(HttpStatusCode.BadRequest, (await f.Client.PutAsJsonAsync(path, edited with { correctAnswer = 7 })).StatusCode);
@@ -459,6 +609,8 @@ public sealed class AdminApiTests
             Assert.Equal(edited.options, JsonSerializer.Deserialize<string[]>(saved.OptionsJson));
             Assert.Equal(edited.correctAnswer, saved.CorrectAnswer);
             Assert.Equal(edited.kind, saved.Kind);
+            Assert.Equal(topic.Id, saved.TopicId);
+            Assert.Equal(topic.Title, saved.Topic);
             db.Questions.Add(imported);
             await db.SaveChangesAsync();
         });
@@ -468,20 +620,27 @@ public sealed class AdminApiTests
     [Theory]
     [InlineData("free")]
     [InlineData("paid")]
+    [InlineData("paid-no-payment")]
     [InlineData("subscription")]
     public async Task Admin_can_publish_bank_exams_with_the_selected_access_mode(string mode)
     {
         await using var f = await Host.Create(examsEnabled: true);
+        var noPayment = mode == "paid-no-payment";
+        if (noPayment) f.Configuration["Cent:Payments:AllowDevelopmentMock"] = "false";
         const string admin = "/api/cent/v1/admin";
         const string drafts = admin + "/assessment-drafts";
         const string publicExams = "/api/cent/v1/assessment/exam-versions";
         const string attempts = "/api/cent/v1/assessment/mock-attempts";
-        var bank = new CentQuestion { Subject = "math", Topic = "Algebra", Kind = "simulator",
+        var course = new CentCourse { Code = "statistics", Title = "Statistics" };
+        var source = new CentSource { Id = Guid.NewGuid(), CourseCode = course.Code, ImportKey = "statistics:source" };
+        var chapter = new CentChapter { Id = Guid.NewGuid(), SourceId = source.Id, CourseCode = course.Code, ImportKey = "statistics:chapter" };
+        var topic = new CentTopic { Id = Guid.NewGuid(), ChapterId = chapter.Id, CourseCode = course.Code, ImportKey = "statistics:topic", Title = "Probability" };
+        var bank = new CentQuestion { Subject = course.Code, TopicId = topic.Id, Topic = "Previous topic name", Kind = "simulator",
             Text = "Bank original", OptionsJson = "[\"A\",\"B\",\"C\"]", CorrectAnswer = 1 };
-        var wrongKind = new CentQuestion { Subject = bank.Subject, Topic = bank.Topic, Kind = "diagnostic",
+        var wrongKind = new CentQuestion { Subject = bank.Subject, TopicId = topic.Id, Topic = topic.Title, Kind = "diagnostic",
             Text = bank.Text, OptionsJson = bank.OptionsJson, CorrectAnswer = bank.CorrectAnswer, Active = true };
         var plan = new CentProduct { Title = "Subscription fixture", Kind = "SUBSCRIPTION", PriceRial = 100_000, DurationDays = 30, Active = true };
-        await f.WithDb(async db => { db.AddRange(bank, wrongKind, plan); await db.SaveChangesAsync(); });
+        await f.WithDb(async db => { db.AddRange(course, source, chapter, topic, bank, wrongKind, plan); await db.SaveChangesAsync(); });
         f.As("ExamManager");
 
         var templates = await Json(await f.Client.GetAsync(admin + "/assessment-templates/"));
@@ -489,14 +648,14 @@ public sealed class AdminApiTests
         Assert.Equal(new[] { 10, 15, 15, 10, 10, 5 }, mock.GetProperty("sections").EnumerateArray().Select(s => s.GetProperty("questionCount").GetInt32()));
         Assert.Equal(new[] { 30, 30, 30, 20, 20, 10 }, mock.GetProperty("sections").EnumerateArray().Select(s => s.GetProperty("durationMinutes").GetInt32()));
         var template = await Json(await f.Client.PutAsJsonAsync(admin + "/assessment-templates/simulator",
-            new { kind = "simulator", revision = 0, sections = new[] { new { subjectId = "math", topic = "Algebra", questionCount = 1, durationMinutes = 12 } } }));
+            new { kind = "simulator", revision = 0, sections = new[] { new { subjectId = course.Code, topicId = topic.Id, questionCount = 1, durationMinutes = 12 } } }));
         var input = new { requestId = Guid.NewGuid(), label = "Custom exam", kind = "simulator",
             templateRevision = template.GetProperty("revision").GetInt32(),
-            sections = new[] { new { subjectId = "math", questionIds = new[] { bank.Id } } } };
+            sections = new[] { new { subjectId = course.Code, questionIds = new[] { bank.Id } } } };
         Assert.Equal(HttpStatusCode.BadRequest, (await f.Client.PostAsJsonAsync(drafts + "/preview",
-            input with { sections = [new { subjectId = "math", questionIds = Array.Empty<Guid>() }] })).StatusCode);
+            input with { sections = [new { subjectId = course.Code, questionIds = Array.Empty<Guid>() }] })).StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, (await f.Client.PostAsJsonAsync(drafts + "/preview",
-            input with { sections = [new { subjectId = "math", questionIds = new[] { wrongKind.Id } }] })).StatusCode);
+            input with { sections = [new { subjectId = course.Code, questionIds = new[] { wrongKind.Id } }] })).StatusCode);
         var preview = await Json(await f.Client.PostAsJsonAsync(drafts + "/preview", input));
         Assert.Equal("Bank original", preview.GetProperty("questions")[0].GetProperty("text").GetString());
         Assert.Equal(12, preview.GetProperty("durationMinutes").GetInt32());
@@ -504,7 +663,7 @@ public sealed class AdminApiTests
         var id = created.GetProperty("id").GetString();
         Assert.Equal(id, (await Json(await f.Client.PostAsJsonAsync(drafts, input))).GetProperty("id").GetString());
         Assert.Equal(HttpStatusCode.NotFound, (await f.Client.GetAsync($"{publicExams}/{id}/configuration")).StatusCode);
-        var paid = mode == "paid";
+        var paid = mode is "paid" or "paid-no-payment";
         var subscription = mode == "subscription";
         (await f.Client.PostAsJsonAsync($"{drafts}/{id}/publish", new {
             revision = created.GetProperty("revision").GetInt32(), priceRial = paid ? 200_000 : 0,
@@ -524,6 +683,7 @@ public sealed class AdminApiTests
         if (paid) {
             Assert.Equal(HttpStatusCode.Forbidden, (await f.Client.PostAsJsonAsync(attempts, request)).StatusCode);
             var purchase = await Json(await f.Client.PostAsync($"{publicExams}/{id}/checkout", null));
+            if (noPayment) Assert.Equal("NO_PAYMENT", purchase.GetProperty("provider").GetString());
             Assert.Equal(150_000, purchase.GetProperty("amountRial").GetInt32());
             Assert.Equal("PAID", purchase.GetProperty("status").GetString());
             var access = await Json(await f.Client.GetAsync($"{publicExams}/{id}/access"));

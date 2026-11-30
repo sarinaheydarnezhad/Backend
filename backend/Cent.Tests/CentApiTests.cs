@@ -128,7 +128,9 @@ public sealed class CentApiTests
         using var factory = new CentFactory(); using var client = await Register(factory, "exam@example.com");
         Guid questionId;
         using (var scope = factory.Services.CreateScope()) {
-            var db = scope.ServiceProvider.GetRequiredService<CentDbContext>(); var q = new CentQuestion { Subject = "math", Topic = "Algebra", Text = "2 + 2?", OptionsJson = "[\"3\",\"4\"]", CorrectAnswer = 1, Explanation = "Four", Active = true };
+            var db = scope.ServiceProvider.GetRequiredService<CentDbContext>();
+            db.Courses.Add(new CentCourse { Code = "math", Title = "Mathematics" });
+            var q = new CentQuestion { Subject = "math", Topic = "Algebra", Text = "2 + 2?", OptionsJson = "[\"3\",\"4\"]", CorrectAnswer = 1, Explanation = "Four", Active = true };
             db.Questions.Add(q); await db.SaveChangesAsync(); questionId = q.Id;
         }
         var started = await client.PostAsJsonAsync("/api/cent/v1/attempts/", new { kind = "diagnostic", requestId = Guid.NewGuid() });
@@ -145,14 +147,21 @@ public sealed class CentApiTests
     }
 
     [Fact]
-    public async Task Production_cannot_use_development_mock_or_create_paid_orders_without_gateway_configuration()
+    public async Task Production_checkout_grants_access_without_payment_when_no_gateway_is_configured()
     {
         using var factory = new CentFactory(production: true); using var client = await Register(factory, "production@example.com");
         var content = await SeedContent(factory);
-        var response = await client.PostAsJsonAsync("/api/cent/v1/checkout", new { productId = content.ProductId, requestId = Guid.NewGuid() });
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        var status = await Json(await client.GetAsync("/api/cent/v1/status"));
+        Assert.Equal("NO_PAYMENT", status.GetProperty("payments").GetString());
+        var response = await Json(await client.PostAsJsonAsync("/api/cent/v1/checkout", new { productId = content.ProductId, requestId = Guid.NewGuid() }));
+        Assert.Equal("NO_PAYMENT", response.GetProperty("provider").GetString());
         using var scope = factory.Services.CreateScope(); var db = scope.ServiceProvider.GetRequiredService<CentDbContext>();
-        Assert.Empty(await db.Orders.ToListAsync()); Assert.Empty(await db.Entitlements.ToListAsync());
+        var order = Assert.Single(await db.Orders.ToListAsync());
+        Assert.Equal("NO_PAYMENT", order.Provider);
+        Assert.Null(order.PaidAt);
+        Assert.Null(order.Reference);
+        Assert.Null(order.Authority);
+        Assert.Single(await db.Entitlements.ToListAsync());
     }
 
     [Fact]
@@ -239,7 +248,8 @@ public sealed class CentApiTests
         var training = new CentTraining { Title = "Algebra", Published = true, IncludedInSubscription = true };
         var doc = new CentDocument { TrainingId = training.Id, Title = "Chapter one", Published = true, PageCount = 1 };
         var product = new CentProduct { Title = "Algebra purchase", TrainingId = training.Id, PriceRial = 250000, Active = true };
-        db.AddRange(training, doc, product, new CentDocumentPage { DocumentId = doc.Id, Number = 1, Width = 100, Height = 100, Image = "RIFF0000WEBPtest"u8.ToArray() });
+        db.AddRange(training, new CentCourse { Code = "algebra-training", Title = "Algebra", TrainingId = training.Id },
+            doc, product, new CentDocumentPage { DocumentId = doc.Id, Number = 1, Width = 100, Height = 100, Image = "RIFF0000WEBPtest"u8.ToArray() });
         await db.SaveChangesAsync(); return (doc.Id, product.Id);
     }
 }

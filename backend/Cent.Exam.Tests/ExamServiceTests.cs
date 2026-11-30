@@ -148,10 +148,11 @@ public sealed class ExamServiceTests
         var questions = Enumerable.Range(0, 20).Select(i => new QuestionSnapshot(Guid.NewGuid(), "math", "Test", "medium", "Question", ["A", "B", "C", "D"], 1, "Explanation")).ToArray();
         var answers = questions.Take(16).Select((q, i) => (q.Id, Answer: i < 12 ? (int?)1 : 0)).ToDictionary(x => x.Id, x => x.Answer);
         var method = typeof(CentPractice).GetMethod("Score", BindingFlags.Static | BindingFlags.NonPublic)!;
-        var scored = method.Invoke(null, [Guid.NewGuid(), DateTimeOffset.UnixEpoch, questions, answers])!;
+        var scored = method.Invoke(null, [Guid.NewGuid(), DateTimeOffset.UnixEpoch, questions, answers, new[] { "math", "statistics" }])!;
         var json = JsonSerializer.SerializeToElement(scored, CentExamJson.Options);
         Assert.Equal(60, json.GetProperty("percentage").GetInt32()); Assert.Equal(4, json.GetProperty("unanswered").GetInt32());
         Assert.False(json.TryGetProperty("rawScore", out _));
+        Assert.Equal(0, json.GetProperty("bySubject").GetProperty("statistics").GetProperty("total").GetInt32());
         const string stored = "{\"total\":20,\"correct\":12,\"incorrect\":4,\"unanswered\":4,\"percentage\":60}";
         var old = new CentAttempt { Kind = "simulator", ResultJson = stored, SubmittedAt = DateTimeOffset.UnixEpoch };
         var f = new ExamFixture(); var run = f.Run(); CentExamEngine.Reconcile(run, f.Clock.Now.AddDays(1));
