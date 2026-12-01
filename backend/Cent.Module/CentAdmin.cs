@@ -11,7 +11,6 @@ namespace Cent.Module;
 public static class CentAdminEndpoints
 {
     public sealed record TrainingInput(string Title, string Description, bool IncludedInSubscription, bool Published, string? CourseCode = null);
-    public sealed record ProductInput(string Title, string Kind, Guid? TrainingId, long PriceRial, int? DurationDays, bool Active);
     public sealed record DocumentInput(Guid TrainingId, string Title, int PageCount, int SortOrder, Guid? ReplaceDocumentId = null);
     public sealed record SectionInput(string Title, int StartPage);
     public sealed record PublishInput(SectionInput[] Sections, string? Title = null, int? SortOrder = null);
@@ -50,25 +49,6 @@ public static class CentAdminEndpoints
             if (transaction is not null) await transaction.CommitAsync(ct);
             return Results.Ok(row);
         });
-        group.MapPut("/admin/products/{id:guid}", async (Guid id, ProductInput input, ClaimsPrincipal p, CentDbContext db, CancellationToken ct) => {
-            CentModule.Check(id != Guid.Empty && !string.IsNullOrWhiteSpace(input.Title) && input.Title.Length <= 200 && input.PriceRial is > 0 and <= 1_000_000_000_000,
-                "عنوان و قیمت معتبر (به ریال) وارد کنید.");
-            CentModule.Check((input.Kind == "TRAINING" && input.TrainingId is not null && input.DurationDays is null) ||
-                (input.Kind == "SUBSCRIPTION" && input.TrainingId is null && input.DurationDays is >= 1 and <= 366), "نوع دسترسی معتبر نیست.");
-            if (input.TrainingId is not null) CentModule.Check(await db.Trainings.AnyAsync(t => t.Id == input.TrainingId, ct), "آموزش پیدا نشد.", 404);
-            if (input.Active && input.Kind == "TRAINING")
-                CentModule.Check(await db.Courses.AnyAsync(c => c.TrainingId == input.TrainingId, ct),
-                    "ابتدا آموزش را در منابع آموزشی به محتوای مادر وصل کنید.", 409, "training_parent_required");
-            var row = await db.Products.SingleOrDefaultAsync(x => x.Id == id, ct);
-            CentModule.Check(row?.Kind != "SUBJECT", "قیمت درس را در بخش قیمت و مدت دسترسی دوره‌های تکی ویرایش کنید.", 409);
-            CentModule.Check(row?.Kind != Exams.CentAdminExamDrafts.PaidKind, "قیمت تک‌آزمون هنگام انتشار آزمون تعیین می‌شود.", 409);
-            if (row is null) { row = new CentProduct { Id = id }; db.Products.Add(row); }
-            CentModule.Check(!await db.Orders.AnyAsync(o => o.ProductId == id, ct) || (row.Kind == input.Kind && row.TrainingId == input.TrainingId),
-                "نوع محصول فروخته‌شده را عوض نکنید؛ محصول جدید بسازید.", 409);
-            row.Title = input.Title.Trim(); row.Kind = input.Kind; row.TrainingId = input.TrainingId;
-            row.PriceRial = input.PriceRial; row.DurationDays = input.DurationDays; row.Active = input.Active;
-            Audit(db, p, "SAVE_PRODUCT", id); await db.SaveChangesAsync(ct); return Results.Ok(row);
-        }).RequireAuthorization("CentAdmin:finance");
         admin.MapPost("/documents", async (DocumentInput input, ClaimsPrincipal p, CentDbContext db, CancellationToken ct) => {
             CentModule.Check(input.Title is { Length: > 0 and <= 200 } && input.PageCount is >= 1 and <= 200 && input.SortOrder is >= 0 and <= 10000,
                 "عنوان، تعداد صفحات (حداکثر ۲۰۰) و ترتیب درس معتبر نیست.");

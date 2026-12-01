@@ -143,17 +143,6 @@ internal static class CentAdminManagement
             await tx.CommitAsync(ct);
             return Results.NoContent();
         });
-        finance.MapDelete("/products/{id:guid}", async (Guid id, ClaimsPrincipal actor, CentDbContext db, CancellationToken ct) => {
-            await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
-            var row = await Find(db.Products, id, "محصول", ct);
-            Block(await db.Orders.AnyAsync(x => x.ProductId == id, ct) || await db.Set<CentSubjectOrderLine>().AnyAsync(x => x.ProductId == id, ct), "سفارش‌ها یا اقلام خرید موضوعی");
-            Block(await db.Set<CentSubjectOffer>().AnyAsync(x => x.ProductId == id, ct), "پیشنهاد فروش موضوعی");
-            Block(row.Kind is not ("TRAINING" or "SUBSCRIPTION"), "قرارداد فروش موضوعی");
-            db.Products.Remove(row);
-            await Save(db, actor, "DELETE_PRODUCT", id, ct);
-            await tx.CommitAsync(ct);
-            return Results.NoContent();
-        });
         finance.MapDelete("/subject-offers/{code}", async (string code, ClaimsPrincipal actor, CentDbContext db, CancellationToken ct) => {
             await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
             var offer = await Find(db.Set<CentSubjectOffer>(), code, "پیشنهاد فروش", ct);

@@ -59,9 +59,11 @@ public sealed class CentApiTests
         var content = await SeedContent(factory);
         Assert.Equal(HttpStatusCode.Forbidden, (await student.GetAsync($"/api/cent/v1/documents/{content.DocId}/pages/1")).StatusCode);
         var request = Guid.NewGuid();
-        var purchase = await Json(await student.PostAsJsonAsync("/api/cent/v1/checkout", new { productId = content.ProductId, requestId = request, amountRial = 1, userId = Guid.NewGuid() }));
+        var quote = await CourseQuote(student);
+        var purchase = await Json(await student.PostAsJsonAsync("/api/cent/v1/subject-checkout", new { quoteId = quote, requestId = request, amountRial = 1, userId = Guid.NewGuid() }));
         var orderId = purchase.GetProperty("id").GetGuid();
-        var retry = await Json(await student.PostAsJsonAsync("/api/cent/v1/checkout", new { productId = content.ProductId, requestId = request }));
+        await Json(await student.PostAsJsonAsync($"/api/cent/v1/development/payments/{orderId}", new { outcome = "success" }));
+        var retry = await Json(await student.PostAsJsonAsync("/api/cent/v1/subject-checkout", new { quoteId = quote, requestId = request }));
         Assert.Equal(orderId, retry.GetProperty("id").GetGuid());
         Assert.Equal(HttpStatusCode.OK, (await student.GetAsync($"/api/cent/v1/documents/{content.DocId}/pages/1")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await other.GetAsync($"/api/cent/v1/documents/{content.DocId}/pages/1")).StatusCode);
@@ -77,19 +79,22 @@ public sealed class CentApiTests
     }
 
     [Fact]
-    public async Task Subscription_renewals_stack_and_expiry_blocks_pages_but_preserves_private_notes()
+    public async Task Existing_subscription_access_expires_without_removing_private_notes()
     {
         using var factory = new CentFactory();
         using var client = await Register(factory, "subscriber@example.com");
         using var stranger = await Register(factory, "stranger@example.com");
         var content = await SeedContent(factory);
-        Guid subId;
         using (var scope = factory.Services.CreateScope()) {
             var db = scope.ServiceProvider.GetRequiredService<CentDbContext>();
-            var product = new CentProduct { Title = "Monthly", Kind = "SUBSCRIPTION", PriceRial = 100000, DurationDays = 30, Active = true };
-            db.Products.Add(product); await db.SaveChangesAsync(); subId = product.Id;
+            var user = await db.Users.SingleAsync(u => u.Email == "subscriber@example.com");
+            var product = new CentProduct { Title = "Monthly", Kind = "SUBSCRIPTION", PriceRial = 100000, DurationDays = 30 };
+            var order = new CentOrder { UserId = user.Id, ProductId = product.Id, RequestId = Guid.NewGuid(),
+                Title = product.Title, Kind = product.Kind, DurationDays = 30, AmountRial = product.PriceRial, Status = "PAID" };
+            db.AddRange(product, order, new CentEntitlement { UserId = user.Id, OrderId = order.Id, Kind = "SUBSCRIPTION",
+                StartsAt = DateTimeOffset.UtcNow.AddMinutes(-1), ExpiresAt = DateTimeOffset.UtcNow.AddDays(30) });
+            await db.SaveChangesAsync();
         }
-        for (var i = 0; i < 2; i++) Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync("/api/cent/v1/checkout", new { productId = subId, requestId = Guid.NewGuid() })).StatusCode);
         var noteId = Guid.NewGuid();
         Assert.Equal(HttpStatusCode.OK, (await client.PutAsJsonAsync($"/api/cent/v1/notes/{noteId}", new { documentId = content.DocId, page = 1, anchorY = 0.3, body = "My private study note", revision = 0 })).StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, (await client.PutAsJsonAsync($"/api/cent/v1/notes/{noteId}", new { documentId = content.DocId, page = 1, anchorY = 0.3, body = "stale edit", revision = 0 })).StatusCode);
@@ -97,8 +102,6 @@ public sealed class CentApiTests
         using (var scope = factory.Services.CreateScope()) {
             var db = scope.ServiceProvider.GetRequiredService<CentDbContext>();
             var entitlements = await db.Entitlements.OrderBy(e => e.StartsAt).ToListAsync();
-            Assert.Equal(entitlements[0].ExpiresAt, entitlements[1].StartsAt);
-            Assert.True(entitlements[1].ExpiresAt > DateTimeOffset.UtcNow.AddDays(59));
             foreach (var grant in entitlements) { grant.StartsAt = DateTimeOffset.UtcNow.AddDays(-60); grant.ExpiresAt = DateTimeOffset.UtcNow.AddSeconds(-1); }
             await db.SaveChangesAsync();
         }
@@ -113,7 +116,11 @@ public sealed class CentApiTests
     {
         using var factory = new CentFactory(); using var first = await Register(factory, "first@example.com"); using var second = await Register(factory, "second@example.com");
         var content = await SeedContent(factory);
-        foreach (var client in new[] { first, second }) await client.PostAsJsonAsync("/api/cent/v1/checkout", new { productId = content.ProductId, requestId = Guid.NewGuid() });
+        foreach (var client in new[] { first, second }) {
+            var purchase = await Json(await client.PostAsJsonAsync("/api/cent/v1/subject-checkout", new { quoteId = await CourseQuote(client), requestId = Guid.NewGuid() }));
+            var orderId = purchase.GetProperty("id").GetGuid();
+            await Json(await client.PostAsJsonAsync($"/api/cent/v1/development/payments/{orderId}", new { outcome = "success" }));
+        }
         var id = Guid.NewGuid();
         var input = new { documentId = content.DocId, page = 1, anchorY = 0.2, body = "only mine", revision = 0 };
         Assert.Equal(HttpStatusCode.OK, (await first.PutAsJsonAsync($"/api/cent/v1/notes/{id}", input)).StatusCode);
@@ -153,7 +160,8 @@ public sealed class CentApiTests
         var content = await SeedContent(factory);
         var status = await Json(await client.GetAsync("/api/cent/v1/status"));
         Assert.Equal("NO_PAYMENT", status.GetProperty("payments").GetString());
-        var response = await Json(await client.PostAsJsonAsync("/api/cent/v1/checkout", new { productId = content.ProductId, requestId = Guid.NewGuid() }));
+        var response = await Json(await client.PostAsJsonAsync("/api/cent/v1/subject-checkout", new { quoteId = await CourseQuote(client), requestId = Guid.NewGuid() }));
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync($"/api/cent/v1/documents/{content.DocId}/pages/1")).StatusCode);
         Assert.Equal("NO_PAYMENT", response.GetProperty("provider").GetString());
         using var scope = factory.Services.CreateScope(); var db = scope.ServiceProvider.GetRequiredService<CentDbContext>();
         var order = Assert.Single(await db.Orders.ToListAsync());
@@ -196,6 +204,49 @@ public sealed class CentApiTests
         Assert.Equal(HttpStatusCode.NoContent, (await Upload(2)).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync($"/api/cent/v1/admin/documents/{id}/publish", new { sections = new[] { new { title = "Introduction", startPage = 1 } } })).StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, (await Upload(1)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Original_html_upload_keeps_bytes_outside_the_database_and_requires_course_access()
+    {
+        var storage = Path.Combine(Path.GetTempPath(), "cent-original-test-" + Guid.NewGuid().ToString("N"));
+        try {
+            using var factory = new CentFactory(environmentVariables: new Dictionary<string, string?> { ["Cent__ContentFiles__Path"] = storage });
+            using var admin = await Register(factory, "files-admin@example.invalid");
+            using var buyer = await Register(factory, "files-buyer@example.invalid");
+            var content = await SeedContent(factory);
+            Guid trainingId;
+            using (var scope = factory.Services.CreateScope()) {
+                var db = scope.ServiceProvider.GetRequiredService<CentDbContext>();
+                trainingId = (await db.Documents.SingleAsync(x => x.Id == content.DocId)).TrainingId;
+                (await db.Users.SingleAsync(u => u.Email == "files-admin@example.invalid")).Role = "SuperAdmin";
+                await db.SaveChangesAsync();
+            }
+            var id = Guid.NewGuid();
+            var bytes = "<!doctype html><html><body><details><summary>Answer</summary>Original</details></body></html>"u8.ToArray();
+            for (var retry = 0; retry < 2; retry++) {
+                using var form = new MultipartFormDataContent();
+                form.Add(new ByteArrayContent(bytes), "file", "original.html");
+                form.Add(JsonContent.Create(new { trainingId, documentId = id, title = "Original", sortOrder = 0, pageCount = 1, sections = Array.Empty<object>() }), "lesson");
+                var uploaded = await Json(await admin.PostAsync("/api/cent/v1/admin/lesson-files", form));
+                Assert.Equal(id, uploaded.GetProperty("id").GetGuid());
+            }
+            Assert.Equal(HttpStatusCode.Forbidden, (await buyer.GetAsync($"/api/cent/v1/documents/{id}/original")).StatusCode);
+            var purchase = await Json(await buyer.PostAsJsonAsync("/api/cent/v1/subject-checkout", new { quoteId = await CourseQuote(buyer), requestId = Guid.NewGuid() }));
+            var order = purchase.GetProperty("id").GetGuid();
+            await Json(await buyer.PostAsJsonAsync($"/api/cent/v1/development/payments/{order}", new { outcome = "success" }));
+            var original = await buyer.GetAsync($"/api/cent/v1/documents/{id}/original");
+            Assert.Equal(HttpStatusCode.OK, original.StatusCode);
+            Assert.True(original.Headers.CacheControl!.NoStore);
+            Assert.Equal(bytes, await original.Content.ReadAsByteArrayAsync());
+            using var verify = factory.Services.CreateScope();
+            var storageDb = verify.ServiceProvider.GetRequiredService<CentDbContext>();
+            Assert.Empty(await storageDb.Pages.Where(x => x.DocumentId == id).ToListAsync());
+            Assert.Null((await storageDb.Documents.SingleAsync(x => x.Id == id)).SourceId);
+            Assert.Single(Directory.GetFiles(storage));
+        } finally {
+            if (Directory.Exists(storage)) Directory.Delete(storage, recursive: true);
+        }
     }
 
     [Fact]
@@ -242,14 +293,19 @@ public sealed class CentApiTests
         Assert.True(response.IsSuccessStatusCode, $"{response.StatusCode}: {await response.Content.ReadAsStringAsync()}");
         return (await response.Content.ReadFromJsonAsync<JsonElement>()).Clone();
     }
+    private static async Task<Guid> CourseQuote(HttpClient client) => (await Json(await client.PostAsJsonAsync("/api/cent/v1/cart-quotes",
+        new { items = new[] { new { id = "algebra-training", months = 0, isPackage = false } } }))).GetProperty("id").GetGuid();
+
     private static async Task<(Guid DocId, Guid ProductId)> SeedContent(CentFactory factory)
     {
         using var scope = factory.Services.CreateScope(); var db = scope.ServiceProvider.GetRequiredService<CentDbContext>();
         var training = new CentTraining { Title = "Algebra", Published = true, IncludedInSubscription = true };
         var doc = new CentDocument { TrainingId = training.Id, Title = "Chapter one", Published = true, PageCount = 1 };
-        var product = new CentProduct { Title = "Algebra purchase", TrainingId = training.Id, PriceRial = 250000, Active = true };
+        var product = new CentProduct { Title = "Algebra purchase", Kind = "SUBJECT", TrainingId = training.Id, PriceRial = 250000, Active = true };
         db.AddRange(training, new CentCourse { Code = "algebra-training", Title = "Algebra", TrainingId = training.Id },
-            doc, product, new CentDocumentPage { DocumentId = doc.Id, Number = 1, Width = 100, Height = 100, Image = "RIFF0000WEBPtest"u8.ToArray() });
+            doc, product, new CentSubjectOffer { SubjectId = "algebra-training", ProductId = product.Id, Available = true,
+                PlansJson = """[{"months":0,"priceRial":250000}]""" },
+            new CentDocumentPage { DocumentId = doc.Id, Number = 1, Width = 100, Height = 100, Image = "RIFF0000WEBPtest"u8.ToArray() });
         await db.SaveChangesAsync(); return (doc.Id, product.Id);
     }
 }

@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 
 namespace Cent.Module;
 
@@ -123,15 +124,6 @@ public static class CentAdminConsole
                 orderby e.StartsAt descending, e.Id select new { e.Id, e.UserId, e.OrderId, e.StartsAt, e.ExpiresAt, e.RevokedAt, title = o.Title, userEmail = u.Email, userPhone = u.Phone };
             return Results.Ok(await List(query, page, size, ct));
         }).RequireAuthorization("CentAdmin:finance");
-        admin.MapGet("/products", async (CentDbContext db, CancellationToken ct) => Results.Ok(await db.Products.AsNoTracking().Where(x => x.Kind != Exams.CentAdminExamDrafts.PaidKind).OrderBy(x => x.Title).Take(200).ToListAsync(ct))).RequireAuthorization("CentAdmin:finance");
-        admin.MapGet("/product-options", async (CentDbContext db, CancellationToken ct) => Results.Ok(new {
-            products = await db.Products.AsNoTracking().Where(x => x.Kind != Exams.CentAdminExamDrafts.PaidKind).OrderBy(x => x.Title).Take(200).ToListAsync(ct),
-            trainings = await db.Trainings.AsNoTracking().OrderBy(x => x.Title).Select(x => new {
-                x.Id, x.Title, x.Published,
-                courseTitle = db.Courses.Where(c => c.TrainingId == x.Id).OrderBy(c => c.Code).Select(c => c.Title).FirstOrDefault(),
-                courseActive = db.Courses.Any(c => c.TrainingId == x.Id && c.Active)
-            }).Take(200).ToListAsync(ct)
-        })).RequireAuthorization("CentAdmin:finance");
         admin.MapGet("/subject-offers", async (CentDbContext db, CancellationToken ct) => {
             var rows = await (from offer in db.Set<CentSubjectOffer>().AsNoTracking()
                 join course in db.Courses on offer.SubjectId equals course.Code
@@ -164,14 +156,16 @@ public static class CentAdminConsole
                 (status == null || status == "" || status == "published" && x.Published || status == "draft" && !x.Published));
             var ordered = trainingId == null ? rows.OrderByDescending(x => x.CreatedAt) : rows.OrderBy(x => x.SortOrder);
             return Results.Ok(await List(ordered.ThenBy(x => x.Id).Select(x => new { x.Id, x.Title, x.TrainingId, x.SortOrder, x.PageCount,
-                x.Published, x.SourceId, replacementDraft = !x.Published && db.Audit.Any(a => a.EntityId == x.Id && a.Action.StartsWith(CentDocumentReplacement.StagePrefix)) }), page, size, ct));
+                x.Published, x.SourceId, x.OriginalFileName, replacementDraft = !x.Published && db.Audit.Any(a => a.EntityId == x.Id && a.Action.StartsWith(CentDocumentReplacement.StagePrefix)) }), page, size, ct));
         }).RequireAuthorization("CentAdmin:content");
-        admin.MapGet("/resources/{id:guid}", async (Guid id, CentDbContext db, CancellationToken ct) => {
+        admin.MapGet("/resources/{id:guid}", async (Guid id, CentDbContext db, IConfiguration config, CancellationToken ct) => {
             var document = await db.Documents.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct); CentModule.Check(document is not null, "منبع پیدا نشد.", 404);
+            var original = await CentOriginalLessonFiles.Resolve(db, document!, config, ct);
             if (!await CentDocumentReplacement.UsesImportedHtml(db, id, document!.SourceId, ct))
                 document.SourceId = null;
-            return Results.Ok(new { document, sections = await db.Sections.AsNoTracking().Where(x => x.DocumentId == id).OrderBy(x => x.StartPage).Select(x => new { x.Title, x.StartPage }).Take(200).ToListAsync(ct),
-                products = await db.Products.AsNoTracking().Where(x => x.TrainingId == document!.TrainingId).Select(x => new { x.Title, x.Kind, x.Active }).Take(50).ToListAsync(ct),
+            return Results.Ok(new { document, originalFile = original is null ? null : new { original.Name, original.Format, original.Revision },
+                sections = await db.Sections.AsNoTracking().Where(x => x.DocumentId == id).OrderBy(x => x.StartPage).Select(x => new { x.Title, x.StartPage }).Take(200).ToListAsync(ct),
+                products = await db.Products.AsNoTracking().Where(x => x.TrainingId == document!.TrainingId && x.Kind == "SUBJECT").Select(x => new { x.Title, x.Kind, x.Active }).Take(50).ToListAsync(ct),
                 grantCount = await db.Entitlements.CountAsync(x => x.TrainingId == document!.TrainingId, ct) });
         }).RequireAuthorization("CentAdmin:content");
         admin.MapGet("/resources/{id:guid}/download", CentResourceDownload.Download).RequireAuthorization("CentAdmin:content");

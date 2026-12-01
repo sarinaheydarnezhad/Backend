@@ -57,6 +57,8 @@ internal static class CentDocumentReplacement
         await draftPages.ExecuteDeleteAsync(ct);
         db.Documents.Remove(draft!);
         document.PageCount = draft.PageCount;
+        document.OriginalFileHash = null;
+        document.OriginalFileName = null;
         document.Title = title;
         document.SortOrder = input.SortOrder;
         CentAdminEndpoints.AddSections(db, document, input.Sections);

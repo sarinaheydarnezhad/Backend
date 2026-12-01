@@ -1,6 +1,7 @@
 using Cent.Module;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using System.Text.RegularExpressions;
 
 namespace Cent.Exam.Tests;
 
@@ -15,14 +16,16 @@ public sealed class PreviewUpgradeTests
         await using var connection = new SqliteConnection($"Data Source={path};Pooling=False");
         await connection.OpenAsync();
         using var db = new ReleaseTestContext(new DbContextOptionsBuilder<CentDbContext>().UseSqlite(connection).Options);
-        var legacy = db.Database.GenerateCreateScript().Replace("[Kind] IN ('TRAINING', 'SUBJECT')", "[Kind] = 'TRAINING'");
+        var legacy = Regex.Replace(db.Database.GenerateCreateScript(), ",\\s*CONSTRAINT \"CK_cent_product_sale_kind\"[^\\r\\n]+", "")
+            .Replace("[Kind] IN ('TRAINING', 'SUBJECT')", "[Kind] = 'TRAINING'");
         using (var command = connection.CreateCommand()) {
             command.CommandText = legacy; await command.ExecuteNonQueryAsync();
         }
         var owner = new CentUser { Email = "preserved@example.invalid", NormalizedEmail = "PRESERVED@EXAMPLE.INVALID", GoogleSubject = "preserve-subject", PasswordHash = "preserve-historical-hash" };
         var training = new CentTraining { Title = "Preserved training", Published = true };
-        var product = new CentProduct { TrainingId = training.Id, Kind = "TRAINING", Title = "Preserved product", PriceRial = 10000 };
-        db.AddRange(owner, training, product); await db.SaveChangesAsync();
+        var product = new CentProduct { TrainingId = training.Id, Kind = "TRAINING", Title = "Preserved product", PriceRial = 10000, Active = true };
+        var unused = new CentProduct { Kind = "SUBSCRIPTION", Title = "Unused product", PriceRial = 10000, DurationDays = 30, Active = true };
+        db.AddRange(owner, training, product, unused); await db.SaveChangesAsync();
         var order = new CentOrder { UserId = owner.Id, ProductId = product.Id, TrainingId = training.Id, Kind = "TRAINING", Status = "PAID", AmountRial = product.PriceRial, RequestId = Guid.NewGuid() };
         var document = new CentDocument { TrainingId = training.Id, Title = "Preserved document", PageCount = 1 };
         db.AddRange(order, document); await db.SaveChangesAsync();
@@ -53,6 +56,9 @@ public sealed class PreviewUpgradeTests
         Assert.Equal("preserve-historical-hash", (await db.Users.SingleAsync()).PasswordHash);
         Assert.Equal(order.Id, (await db.Orders.SingleAsync()).Id);
         Assert.Equal(order.Id, (await db.Entitlements.SingleAsync()).OrderId);
+        var historicalProduct = await db.Products.SingleAsync();
+        Assert.Equal(product.Id, historicalProduct.Id);
+        Assert.False(historicalProduct.Active);
         Assert.Equal("Preserved note", (await db.Notes.SingleAsync()).Body);
         Assert.Equal(1, (await db.Progress.SingleAsync()).FurthestPage);
         using (var command = connection.CreateCommand()) {
@@ -60,7 +66,7 @@ public sealed class PreviewUpgradeTests
             command.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE name='local_product_title'"; Assert.Equal(1L, await command.ExecuteScalarAsync());
             command.CommandText = "PRAGMA foreign_keys"; Assert.Equal(1L, await command.ExecuteScalarAsync());
         }
-        db.Products.Add(new CentProduct { Kind = "SUBJECT", Title = "Subject product", TrainingId = training.Id, PriceRial = 4_900_000 });
+        db.Products.Add(new CentProduct { Kind = "SUBJECT", Title = "Subject product", TrainingId = training.Id, PriceRial = 4_900_000, Active = true });
         await db.SaveChangesAsync();
         var blueprint = await db.ExamVersions.FirstAsync();
         blueprint.Status = "ARCHIVED"; await db.SaveChangesAsync();

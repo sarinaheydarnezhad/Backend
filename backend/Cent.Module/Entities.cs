@@ -49,6 +49,8 @@ public sealed class CentDocument
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid TrainingId { get; set; }
     public Guid? SourceId { get; set; }
+    public string? OriginalFileHash { get; set; }
+    public string? OriginalFileName { get; set; }
     public string Title { get; set; } = "";
     public int SortOrder { get; set; }
     public int PageCount { get; set; }
@@ -99,7 +101,7 @@ public sealed class CentProduct
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public string Title { get; set; } = "";
-    public string Kind { get; set; } = "TRAINING";
+    public string Kind { get; set; } = "";
     public Guid? TrainingId { get; set; }
     public long PriceRial { get; set; }
     public int? DurationDays { get; set; }

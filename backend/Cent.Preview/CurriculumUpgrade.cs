@@ -2,6 +2,7 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Cent.Module;
+using Cent.Module.Migrations;
 using System.Text.RegularExpressions;
 
 // Explicit, additive development-only upgrade. SQL Server uses the reviewed EF migration.
@@ -60,6 +61,12 @@ internal static class CurriculumUpgrade
                 command.CommandText = script;
                 await command.ExecuteNonQueryAsync();
             }
+            await db.Database.ExecuteSqlRawAsync(RetireStandaloneProducts.RetireSql);
+            await UpgradeTable(db, connection, "cent_products", sql => {
+                var definition = sql.TrimEnd(';', ' ', '\r', '\n');
+                return definition.Insert(definition.Length - 1,
+                    ", CONSTRAINT CK_cent_product_sale_kind CHECK ([Active] = 0 OR [Kind] IN ('SUBJECT', 'EXAM_ATTEMPT'))");
+            }, "CK_cent_product_sale_kind");
             using (var command = connection.CreateCommand()) {
                 command.Transaction = (SqliteTransaction)transaction.GetDbTransaction();
                 command.CommandText = "PRAGMA foreign_key_check";

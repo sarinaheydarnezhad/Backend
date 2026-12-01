@@ -852,6 +852,35 @@ BEGIN
     VALUES (N'20261129163000_PaidExamAttempts', N'10.0.11');
 END;
 
+IF NOT EXISTS (
+    SELECT * FROM [cent_migrations_history]
+    WHERE [MigrationId] = N'20261201090000_RetireStandaloneProducts'
+)
+BEGIN
+    EXEC(N'
+        DELETE FROM [cent_products]
+        WHERE [Kind] IN (''TRAINING'', ''SUBSCRIPTION'')
+          AND NOT EXISTS (SELECT 1 FROM [cent_orders] WHERE [ProductId] = [cent_products].[Id])
+          AND NOT EXISTS (SELECT 1 FROM [cent_subject_offers] WHERE [ProductId] = [cent_products].[Id])
+          AND NOT EXISTS (SELECT 1 FROM [cent_subject_order_lines] WHERE [ProductId] = [cent_products].[Id]);
+
+        UPDATE [cent_products] SET [Active] = 0 WHERE [Kind] IN (''TRAINING'', ''SUBSCRIPTION'');
+        ALTER TABLE [cent_products] ADD CONSTRAINT [CK_cent_product_sale_kind]
+            CHECK ([Active] = 0 OR [Kind] IN (''SUBJECT'', ''EXAM_ATTEMPT''));');
+    INSERT INTO [cent_migrations_history] ([MigrationId], [ProductVersion])
+    VALUES (N'20261201090000_RetireStandaloneProducts', N'10.0.11');
+END;
+
+IF NOT EXISTS (
+    SELECT * FROM [cent_migrations_history]
+    WHERE [MigrationId] = N'20261201140000_OriginalLessonFiles'
+)
+BEGIN
+    ALTER TABLE [cent_documents] ADD [OriginalFileHash] nvarchar(64) NULL, [OriginalFileName] nvarchar(240) NULL;
+    INSERT INTO [cent_migrations_history] ([MigrationId], [ProductVersion])
+    VALUES (N'20261201140000_OriginalLessonFiles', N'10.0.11');
+END;
+
 COMMIT;
 GO
 

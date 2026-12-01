@@ -2,18 +2,25 @@ using System.IO.Compression;
 using System.Security.Claims;
 using System.Text;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 
 namespace Cent.Module;
 
 internal static class CentResourceDownload
 {
-    public static async Task<IResult> Download(Guid id, ClaimsPrincipal actor, CentDbContext db, HttpContext http, CancellationToken ct)
+    public static async Task<IResult> Download(Guid id, ClaimsPrincipal actor, CentDbContext db, IConfiguration config,
+        IWebHostEnvironment host, HttpContext http, CancellationToken ct)
     {
-        var document = await db.Documents.AsNoTracking().Where(x => x.Id == id)
-            .Select(x => new { x.SourceId }).SingleOrDefaultAsync(ct)
+        var document = await db.Documents.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct)
             ?? throw new CentException(404, "not_found", "منبع پیدا نشد.");
 
+        if (await CentOriginalLessonFiles.Resolve(db, document, config, ct) is { } original) {
+            await RecordDownload(db, actor, id, ct);
+            await CentOriginalLessonFiles.Serve(original, config, host, http);
+            return Results.Empty;
+        }
         http.Response.Headers.ContentSecurityPolicy = "default-src 'none'; sandbox";
         if (document.SourceId is { } sourceId && await CentDocumentReplacement.UsesImportedHtml(db, id, sourceId, ct)) {
             var html = await db.Sources.AsNoTracking().Where(x => x.Id == sourceId).Select(x => x.OriginalHtml).SingleOrDefaultAsync(ct);

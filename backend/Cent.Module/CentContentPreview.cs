@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 
 namespace Cent.Module;
 
@@ -12,12 +13,14 @@ public static class CentContentPreview
     public static void MapContentPreview(this RouteGroupBuilder group)
     {
         var routes = group.MapGroup("/admin/documents/{id:guid}/preview").RequireAuthorization("CentAdmin:content");
-        routes.MapGet("/", async (Guid id, CentDbContext db, CancellationToken ct) => {
-            var document = await db.Documents.AsNoTracking().SingleOrDefaultAsync(d => d.Id == id, ct);
-            CentModule.Check(document?.SourceId != null, "HTML document not found.", 404);
+        routes.MapGet("/", async (Guid id, CentDbContext db, IConfiguration config, CancellationToken ct) => {
+            var document = await CentAdminManagement.Find(db.Documents, id, "درس", ct);
+            var original = await CentOriginalLessonFiles.Resolve(db, document, config, ct);
+            CentModule.Check(original is not null || document.SourceId != null, "فایل پیش‌نمایش درس پیدا نشد.", 404);
             return Results.Ok(new { document, sections = await db.SourceSections.AsNoTracking()
-                .Where(s => s.SourceId == document!.SourceId).OrderBy(s => s.SortOrder)
-                .Select(s => new { s.Id, s.Heading, s.SortOrder }).ToArrayAsync(ct) });
+                .Where(s => s.SourceId == document.SourceId && document.OriginalFileHash == null).OrderBy(s => s.SortOrder)
+                .Select(s => new { s.Id, s.Heading, s.SortOrder }).ToArrayAsync(ct),
+                originalFile = original is null ? null : new { original.Name, original.Format, original.Revision } });
         });
         routes.MapGet("/{sectionId:guid}", async (Guid id, Guid sectionId, ClaimsPrincipal p, CentDbContext db,
             CentReaderProtection protection, HttpContext http, CancellationToken ct) => {

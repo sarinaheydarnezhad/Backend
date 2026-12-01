@@ -66,7 +66,7 @@ public sealed class CentSubjectCommerce(CentDbContext db, CentGateway gateway)
         return quote;
     }
 
-    internal static async Task CheckCourseNotOwned(CentDbContext db, Guid owner, Guid? trainingId, CancellationToken ct)
+    private static async Task CheckCourseNotOwned(CentDbContext db, Guid owner, Guid? trainingId, CancellationToken ct)
     {
         var now = DateTimeOffset.UtcNow;
         var owned = await db.Entitlements.AnyAsync(e => e.UserId == owner && e.Kind == "TRAINING" &&
@@ -78,11 +78,10 @@ public sealed class CentSubjectCommerce(CentDbContext db, CentGateway gateway)
         CentModule.Check(!owned, "برای این درس از قبل دسترسی داری.", 409, "already_owned");
     }
 
-    internal static async Task CheckPendingCourseOrder(CentDbContext db, Guid owner, Guid? trainingId,
-        CancellationToken ct, Guid? ownOrderId = null)
+    private static async Task CheckPendingCourseOrder(CentDbContext db, Guid owner, Guid? trainingId, CancellationToken ct)
     {
         var pending = await db.Orders.AnyAsync(o => o.UserId == owner && o.Status == "PENDING" &&
-            o.Kind == "TRAINING" && o.TrainingId == trainingId && o.Id != ownOrderId && o.Authority != null, ct) ||
+            o.Kind == "TRAINING" && o.TrainingId == trainingId && o.Authority != null, ct) ||
             await (from l in db.Set<CentSubjectOrderLine>() join o in db.Orders on l.OrderId equals o.Id
                 join c in db.Courses on l.SubjectId equals c.Code
                 where o.UserId == owner && o.Status == "PENDING" && c.TrainingId == trainingId

@@ -91,13 +91,11 @@ public static class CentContentEndpoints
             var pricedSubjects = subjects.Where(s => s.Available && s.Plans.Length > 0 && s.ProductId.HasValue)
                 .ToDictionary(s => s.ProductId!.Value);
             var pricedIds = pricedSubjects.Keys.ToArray();
-            var publishedTrainingIds = trainings.Select(t => (Guid?)t.Id).ToArray();
             var products = (await db.Products.AsNoTracking().Where(p => p.Active &&
-                (p.Kind == "SUBSCRIPTION" || p.Kind == "SUBJECT" && pricedIds.Contains(p.Id) ||
-                    p.Kind == "TRAINING" && publishedTrainingIds.Contains(p.TrainingId))).ToArrayAsync(ct)).Select(p => {
-                    var subject = pricedSubjects.GetValueOrDefault(p.Id);
+                p.Kind == "SUBJECT" && pricedIds.Contains(p.Id)).ToArrayAsync(ct)).Select(p => {
+                    var subject = pricedSubjects[p.Id];
                     return new { p.Id, p.Kind, p.TrainingId, p.DurationDays, p.Active,
-                        Title = subject?.Title ?? p.Title, PriceRial = subject?.PriceRial ?? p.PriceRial };
+                        subject.Title, subject.PriceRial };
                 });
             var bundles = await db.Set<CentRecommendedBundle>().AsNoTracking().Where(b => b.Active).ToListAsync(ct);
             var packages = (await CentStorePricing.Packages(db, ct)).Where(p => p.Active).ToArray();
@@ -146,8 +144,9 @@ public static class CentContentEndpoints
         var documents = group.MapGroup("/documents").RequireAuthorization("CentUser");
         documents.MapGet("/{id:guid}", async (Guid id, ClaimsPrincipal p, CentDbContext db, CentAccess access, Microsoft.Extensions.Configuration.IConfiguration config, CancellationToken ct) => {
             var document = await access.RequireDocument(p.UserId(), id, ct);
+            var original = await CentOriginalLessonFiles.Resolve(db, document, config, ct);
             var sections = await db.Sections.AsNoTracking().Where(s => s.DocumentId == id).OrderBy(s => s.StartPage).ToListAsync(ct);
-            if (await CentDocumentReplacement.UsesImportedHtml(db, id, document.SourceId, ct)) {
+            if (original?.Format != "pdf" && await CentDocumentReplacement.UsesImportedHtml(db, id, document.SourceId, ct) && document.OriginalFileHash is null) {
                 var sourceSections = await db.SourceSections.AsNoTracking().Where(s => s.SourceId == document.SourceId).OrderBy(s => s.SortOrder).ToListAsync(ct);
                 sections = sourceSections.Select((s, i) => new CentSection { Title = s.Heading, StartPage = i + 1 }).ToList();
             } else {
@@ -160,7 +159,9 @@ public static class CentContentEndpoints
             // Every HTML lesson uses an opaque private audit mapping, including compatibility mode.
             var trace = new CentAuditEvent { ActorId = p.UserId(), EntityId = id, Action = "READER_DOCUMENT_OPEN" };
             db.Audit.Add(trace); await db.SaveChangesAsync(ct);
-            return Results.Ok(new { document, sections, notes, progress, watermark = "IT-" + trace.Id.ToString("N") });
+            return Results.Ok(new { document, sections, notes, progress,
+                originalFile = original is null ? null : new { original.Name, original.Format, original.Revision },
+                watermark = "IT-" + trace.Id.ToString("N") });
         });
         documents.MapGet("/{id:guid}/pages/{page:int}", async (Guid id, int page, ClaimsPrincipal p, CentDbContext db, CentAccess access,
             Microsoft.Extensions.Configuration.IConfiguration config, CentReaderProtection protection, HttpContext http, CancellationToken ct) => {

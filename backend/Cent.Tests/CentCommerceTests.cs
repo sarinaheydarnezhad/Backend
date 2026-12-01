@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Data.Common;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text;
@@ -20,28 +19,6 @@ namespace Cent.Tests;
 public sealed class CentCommerceTests
 {
     [Fact]
-    public async Task Checkout_reports_paid_mock_status_and_order_history_supports_recovery()
-    {
-        using var factory = new CentFactory();
-        using var client = factory.CreateClient();
-        var auth = await Json(await TestAccounts.Create(factory, "commerce@example.com"));
-        client.DefaultRequestHeaders.Authorization = new("Bearer", auth.GetProperty("token").GetString());
-        Guid productId;
-        using (var scope = factory.Services.CreateScope()) {
-            var db = scope.ServiceProvider.GetRequiredService<CentDbContext>();
-            var product = Subscription(); db.Products.Add(product); await db.SaveChangesAsync(); productId = product.Id;
-        }
-        var requestId = Guid.NewGuid();
-        var result = await Json(await client.PostAsJsonAsync("/api/cent/v1/checkout", new { productId, requestId, priceRial = 1, currency = "IRT" }));
-        Assert.Equal("PAID", result.GetProperty("status").GetString());
-        Assert.Equal(250000, result.GetProperty("amountRial").GetInt64());
-        var history = await Json(await client.GetAsync("/api/cent/v1/me/orders"));
-        Assert.Equal(productId, history[0].GetProperty("productId").GetGuid());
-        Assert.Equal(requestId, history[0].GetProperty("requestId").GetGuid());
-        Assert.Equal(30, history[0].GetProperty("durationDays").GetInt32());
-    }
-
-    [Fact]
     public async Task Catalog_and_checkout_exclude_inactive_products_and_unpublished_trainings()
     {
         using var factory = new CentFactory(); using var client = factory.CreateClient();
@@ -49,7 +26,7 @@ public sealed class CentCommerceTests
         client.DefaultRequestHeaders.Authorization = new("Bearer", auth.GetProperty("token").GetString());
         var hidden = new CentTraining { Title = "Hidden", Published = false };
         var inactive = Subscription(); inactive.Active = false;
-        var trainingProduct = new CentProduct { Title = "Hidden product", TrainingId = hidden.Id, Active = true, PriceRial = 250000 };
+        var trainingProduct = new CentProduct { Title = "Hidden product", Kind = "TRAINING", TrainingId = hidden.Id, PriceRial = 250000 };
         using (var scope = factory.Services.CreateScope()) {
             var db = scope.ServiceProvider.GetRequiredService<CentDbContext>(); db.AddRange(hidden, inactive, trainingProduct); await db.SaveChangesAsync();
         }
@@ -93,52 +70,6 @@ public sealed class CentCommerceTests
             var db = scope.ServiceProvider.GetRequiredService<CentDbContext>();
             Assert.Single(await db.Entitlements.ToListAsync()); Assert.Equal("PAID", (await db.Orders.SingleAsync()).Status);
         }
-    }
-
-    [Fact]
-    public async Task Interrupted_initiation_reuses_original_snapshot_and_rejects_unavailable_products()
-    {
-        using var store = new Store(); await store.Seed();
-        using var db = store.Open();
-        var handler = new GatewayHandler(_ => throw new HttpRequestException("Synthetic outage"));
-        var payments = new CentPayments(db, Gateway(handler)); var requestId = Guid.NewGuid();
-        await Assert.ThrowsAsync<HttpRequestException>(() => payments.Checkout(store.User.Id, store.Product.Id, requestId, "test@example.com", default));
-        var order = await db.Orders.SingleAsync(); Assert.Null(order.Authority); Assert.Equal("PENDING", order.Status);
-        var product = await db.Products.SingleAsync(); product.PriceRial = 990000; product.DurationDays = 7; product.Active = false; await db.SaveChangesAsync();
-        handler.Payload = _ => RequestSuccess;
-        var unavailable = await Assert.ThrowsAsync<CentException>(() => payments.Checkout(store.User.Id, product.Id, requestId, "test@example.com", default));
-        Assert.Equal(404, unavailable.Status); Assert.Single(handler.Bodies);
-        product.Active = true; await db.SaveChangesAsync();
-        await payments.Checkout(store.User.Id, product.Id, requestId, "test@example.com", default);
-        Assert.Equal(250000, JsonDocument.Parse(handler.Bodies.Last()).RootElement.GetProperty("amount").GetInt64());
-        Assert.Equal(30, (await db.Orders.SingleAsync()).DurationDays);
-        var conflict = await Assert.ThrowsAsync<CentException>(() => payments.Checkout(store.User.Id, Guid.NewGuid(), requestId, "test@example.com", default));
-        Assert.Equal(409, conflict.Status);
-    }
-
-    [Fact]
-    public async Task Concurrent_checkout_retries_create_one_authority_and_one_request_event()
-    {
-        using var store = new Store(); await store.Seed();
-        var requestId = Guid.NewGuid();
-        using (var db = store.Open()) {
-            db.Orders.Add(new CentOrder { UserId = store.User.Id, ProductId = store.Product.Id, RequestId = requestId,
-                Title = "Monthly", Kind = "SUBSCRIPTION", DurationDays = 30, AmountRial = 250000, Provider = "SANDBOX" });
-            await db.SaveChangesAsync();
-        }
-        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var secondRead = new OrdersReadSignal();
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var handler = new GatewayHandler(_ => RequestSuccess) { BeforeResponse = async () => { entered.TrySetResult(); await release.Task.WaitAsync(TimeSpan.FromSeconds(10)); } };
-        var first = Task.Run(async () => { using var db = store.Open(); return await new CentPayments(db, Gateway(handler)).Checkout(store.User.Id, store.Product.Id, requestId, "test@example.com", default); });
-        await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        var second = Task.Run(async () => { using var db = store.Open(secondRead); return await new CentPayments(db, Gateway(handler)).Checkout(store.User.Id, store.Product.Id, requestId, "test@example.com", default); });
-        try { await secondRead.Read.Task.WaitAsync(TimeSpan.FromSeconds(10)); }
-        finally { release.TrySetResult(); }
-        var results = await Task.WhenAll(first, second);
-        Assert.Equal(JsonSerializer.Serialize(results[0]), JsonSerializer.Serialize(results[1]));
-        Assert.Single(handler.Bodies);
-        using var verify = store.Open(); Assert.Single(await verify.Orders.ToListAsync()); Assert.Single(await verify.PaymentEvents.ToListAsync());
     }
 
     [Fact]
@@ -240,7 +171,7 @@ public sealed class CentCommerceTests
 
     private const string Authority = "A000000000000000000000000000000000001";
     private const string RequestSuccess = "{\"data\":{\"code\":100,\"authority\":\"" + Authority + "\"}}";
-    private static CentProduct Subscription() => new() { Title = "Monthly", Kind = "SUBSCRIPTION", DurationDays = 30, PriceRial = 250000, Active = true };
+    private static CentProduct Subscription() => new() { Title = "Monthly", Kind = "SUBSCRIPTION", DurationDays = 30, PriceRial = 250000 };
     private static CentGateway Gateway(GatewayHandler handler, bool mock = false) => new(new HttpClient(handler), new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> {
         ["Cent:Payments:MerchantId"] = "11111111-1111-1111-1111-111111111111", ["Cent:Payments:AllowDevelopmentMock"] = mock.ToString(),
         ["Cent:ClientBaseUrl"] = "https://cent.example", ["Cent:PublicApiBaseUrl"] = "https://api.example"
@@ -278,13 +209,6 @@ public sealed class CentCommerceTests
             db.Orders.Add(order); await db.SaveChangesAsync(); return order;
         }
         public void Dispose() { File.Delete(path); }
-    }
-    private sealed class OrdersReadSignal : DbCommandInterceptor {
-        public TaskCompletionSource Read { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public override ValueTask<DbDataReader> ReaderExecutedAsync(DbCommand command, CommandExecutedEventData eventData, DbDataReader result, CancellationToken cancellationToken = default) {
-            if (command.CommandText.Contains("cent_orders")) Read.TrySetResult();
-            return ValueTask.FromResult(result);
-        }
     }
     private sealed class RejectGrant : SaveChangesInterceptor {
         public override ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default) {

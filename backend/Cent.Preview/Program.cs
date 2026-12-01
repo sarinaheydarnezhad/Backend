@@ -98,6 +98,11 @@ app.UseSwaggerUI(options => options.SwaggerEndpoint("/openapi/v1.json", "Cent AP
 using (var scope = app.Services.CreateScope()) {
     var db = scope.ServiceProvider.GetRequiredService<CentDbContext>();
     await db.Database.EnsureCreatedAsync();
+    var documentColumns = await db.Database.SqlQueryRaw<string>("SELECT name AS Value FROM pragma_table_info('cent_documents')").ToListAsync();
+    if (!documentColumns.Contains("OriginalFileHash"))
+        await db.Database.ExecuteSqlRawAsync("ALTER TABLE cent_documents ADD COLUMN OriginalFileHash TEXT NULL");
+    if (!documentColumns.Contains("OriginalFileName"))
+        await db.Database.ExecuteSqlRawAsync("ALTER TABLE cent_documents ADD COLUMN OriginalFileName TEXT NULL");
     // EnsureCreated does not add tables to an existing preview database.
     await db.Database.ExecuteSqlRawAsync("CREATE TABLE IF NOT EXISTS cent_admin_settings (\"Key\" TEXT NOT NULL PRIMARY KEY, \"Value\" INTEGER NOT NULL)");
     if (builder.Configuration.GetValue<bool>("upgrade-google-auth"))

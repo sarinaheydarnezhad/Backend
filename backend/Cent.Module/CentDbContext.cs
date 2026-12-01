@@ -86,6 +86,8 @@ public class CentDbContext(DbContextOptions<CentDbContext> options) : DbContext(
         });
         b.Entity<CentDocument>(e => {
             e.ToTable("cent_documents"); e.HasKey(x => x.Id); e.Property(x => x.Title).HasMaxLength(200);
+            e.Property(x => x.OriginalFileHash).HasMaxLength(64);
+            e.Property(x => x.OriginalFileName).HasMaxLength(240);
             e.HasOne<CentTraining>().WithMany().HasForeignKey(x => x.TrainingId).OnDelete(DeleteBehavior.NoAction);
             e.HasIndex(x => new { x.TrainingId, x.SortOrder });
         });
@@ -114,6 +116,7 @@ public class CentDbContext(DbContextOptions<CentDbContext> options) : DbContext(
             e.ToTable("cent_products", t => {
                 t.HasCheckConstraint("CK_cent_product_access", "([Kind] IN ('TRAINING', 'SUBJECT') AND [TrainingId] IS NOT NULL AND [DurationDays] IS NULL) OR ([Kind] = 'SUBSCRIPTION' AND [TrainingId] IS NULL AND [DurationDays] BETWEEN 1 AND 366) OR ([Kind] = 'EXAM_ATTEMPT' AND [TrainingId] IS NULL AND [DurationDays] IS NULL)");
                 t.HasCheckConstraint("CK_cent_product_price", "[PriceRial] > 0");
+                t.HasCheckConstraint("CK_cent_product_sale_kind", "[Active] = 0 OR [Kind] IN ('SUBJECT', 'EXAM_ATTEMPT')");
             });
             e.HasKey(x => x.Id); e.Property(x => x.Title).HasMaxLength(200); e.Property(x => x.Kind).HasMaxLength(16);
             e.HasOne<CentTraining>().WithMany().HasForeignKey(x => x.TrainingId).OnDelete(DeleteBehavior.NoAction);

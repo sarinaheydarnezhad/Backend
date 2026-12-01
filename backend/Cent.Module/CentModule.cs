@@ -105,6 +105,7 @@ public static class CentModule
         group.MapGet("/status", (CentGateway gateway) => Results.Ok(new { service = "Cent", payments = gateway.Mode, screenshotBlocking = false }));
         group.MapCentAuth();
         group.MapCentContent();
+        CentOriginalLessonFiles.Map(group);
         group.MapCentCommerce();
         group.MapCentSubjects();
         group.MapCentAdmin();
@@ -176,6 +177,8 @@ public sealed class CentSessionHandler(IOptionsMonitor<AuthenticationSchemeOptio
 
 public static class CentAuthEndpoints
 {
+    public sealed record ProfileNameInput(string? Name);
+
     public static void MapCentAuth(this RouteGroupBuilder group)
     {
         var auth = group.MapGroup("/auth").RequireRateLimiting("cent-auth");
@@ -199,6 +202,16 @@ public static class CentAuthEndpoints
         }).RequireAuthorization("CentUser");
         group.MapGet("/me", async (ClaimsPrincipal principal, CentDbContext db, CancellationToken ct) => {
             var profile = await ReadProfile(principal.UserId(), db, ct);
+            return profile is null ? Results.Unauthorized() : Results.Ok(profile);
+        }).RequireAuthorization("CentUser");
+        group.MapPatch("/me", async (ProfileNameInput input, ClaimsPrincipal principal, CentDbContext db, CancellationToken ct) => {
+            var name = input.Name?.Trim();
+            CentModule.Check(name is { Length: > 0 and <= 120 }, "نام باید بین ۱ تا ۱۲۰ نویسه باشد.");
+            var userId = principal.UserId();
+            var updated = await db.Users.Where(u => u.Id == userId)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(u => u.Name, name!), ct);
+            if (updated == 0) return Results.Unauthorized();
+            var profile = await ReadProfile(userId, db, ct);
             return profile is null ? Results.Unauthorized() : Results.Ok(profile);
         }).RequireAuthorization("CentUser");
         group.MapPost("/auth/logout", async (ClaimsPrincipal p, CentDbContext db, CancellationToken ct) => {

@@ -271,6 +271,14 @@ namespace Cent.Module.Migrations
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("datetimeoffset");
 
+                    b.Property<string>("OriginalFileHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("OriginalFileName")
+                        .HasMaxLength(240)
+                        .HasColumnType("nvarchar(240)");
+
                     b.Property<int>("PageCount")
                         .HasColumnType("int");
 
@@ -583,6 +591,7 @@ namespace Cent.Module.Migrations
                             t.HasCheckConstraint("CK_cent_product_access", "([Kind] IN ('TRAINING', 'SUBJECT') AND [TrainingId] IS NOT NULL AND [DurationDays] IS NULL) OR ([Kind] = 'SUBSCRIPTION' AND [TrainingId] IS NULL AND [DurationDays] BETWEEN 1 AND 366) OR ([Kind] = 'EXAM_ATTEMPT' AND [TrainingId] IS NULL AND [DurationDays] IS NULL)");
 
                             t.HasCheckConstraint("CK_cent_product_price", "[PriceRial] > 0");
+                            t.HasCheckConstraint("CK_cent_product_sale_kind", "[Active] = 0 OR [Kind] IN ('SUBJECT', 'EXAM_ATTEMPT')");
                         });
                 });
 
