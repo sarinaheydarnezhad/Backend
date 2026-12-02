@@ -206,47 +206,65 @@ public sealed class CentApiTests
         Assert.Equal(HttpStatusCode.Conflict, (await Upload(1)).StatusCode);
     }
 
-    [Fact]
-    public async Task Original_html_upload_keeps_bytes_outside_the_database_and_requires_course_access()
+    [Theory]
+    [InlineData("original.html", "<!doctype html><html><body>First</body></html>")]
+    [InlineData("original.pdf", "%PDF-1.7\nFirst\n%%EOF")]
+    public async Task Original_upload_round_trips_in_sql_and_replaces_legacy_pages_transactionally(string filename, string source)
     {
-        var storage = Path.Combine(Path.GetTempPath(), "cent-original-test-" + Guid.NewGuid().ToString("N"));
-        try {
-            using var factory = new CentFactory(environmentVariables: new Dictionary<string, string?> { ["Cent__ContentFiles__Path"] = storage });
-            using var admin = await Register(factory, "files-admin@example.invalid");
-            using var buyer = await Register(factory, "files-buyer@example.invalid");
-            var content = await SeedContent(factory);
-            Guid trainingId;
-            using (var scope = factory.Services.CreateScope()) {
-                var db = scope.ServiceProvider.GetRequiredService<CentDbContext>();
-                trainingId = (await db.Documents.SingleAsync(x => x.Id == content.DocId)).TrainingId;
-                (await db.Users.SingleAsync(u => u.Email == "files-admin@example.invalid")).Role = "SuperAdmin";
-                await db.SaveChangesAsync();
-            }
-            var id = Guid.NewGuid();
-            var bytes = "<!doctype html><html><body><details><summary>Answer</summary>Original</details></body></html>"u8.ToArray();
-            for (var retry = 0; retry < 2; retry++) {
-                using var form = new MultipartFormDataContent();
-                form.Add(new ByteArrayContent(bytes), "file", "original.html");
-                form.Add(JsonContent.Create(new { trainingId, documentId = id, title = "Original", sortOrder = 0, pageCount = 1, sections = Array.Empty<object>() }), "lesson");
-                var uploaded = await Json(await admin.PostAsync("/api/cent/v1/admin/lesson-files", form));
-                Assert.Equal(id, uploaded.GetProperty("id").GetGuid());
-            }
-            Assert.Equal(HttpStatusCode.Forbidden, (await buyer.GetAsync($"/api/cent/v1/documents/{id}/original")).StatusCode);
-            var purchase = await Json(await buyer.PostAsJsonAsync("/api/cent/v1/subject-checkout", new { quoteId = await CourseQuote(buyer), requestId = Guid.NewGuid() }));
-            var order = purchase.GetProperty("id").GetGuid();
-            await Json(await buyer.PostAsJsonAsync($"/api/cent/v1/development/payments/{order}", new { outcome = "success" }));
-            var original = await buyer.GetAsync($"/api/cent/v1/documents/{id}/original");
-            Assert.Equal(HttpStatusCode.OK, original.StatusCode);
-            Assert.True(original.Headers.CacheControl!.NoStore);
-            Assert.Equal(bytes, await original.Content.ReadAsByteArrayAsync());
-            using var verify = factory.Services.CreateScope();
-            var storageDb = verify.ServiceProvider.GetRequiredService<CentDbContext>();
-            Assert.Empty(await storageDb.Pages.Where(x => x.DocumentId == id).ToListAsync());
-            Assert.Null((await storageDb.Documents.SingleAsync(x => x.Id == id)).SourceId);
-            Assert.Single(Directory.GetFiles(storage));
-        } finally {
-            if (Directory.Exists(storage)) Directory.Delete(storage, recursive: true);
+        using var factory = new CentFactory(environmentVariables: new Dictionary<string, string?> {
+            ["ASPNETCORE_TEMP"] = Path.Combine(typeof(CentFactory).Assembly.Location, "unwritable")
+        });
+        using var admin = await Register(factory, "files-admin@example.invalid");
+        using var buyer = await Register(factory, "files-buyer@example.invalid");
+        var content = await SeedContent(factory);
+        Guid trainingId;
+        using (var scope = factory.Services.CreateScope()) {
+            var db = scope.ServiceProvider.GetRequiredService<CentDbContext>();
+            trainingId = (await db.Documents.SingleAsync(x => x.Id == content.DocId)).TrainingId;
+            (await db.Users.SingleAsync(u => u.Email == "files-admin@example.invalid")).Role = "SuperAdmin";
+            db.Sections.Add(new CentSection { DocumentId = content.DocId, Title = "Existing bookmark", StartPage = 1 });
+            await db.SaveChangesAsync();
         }
+        var id = Guid.NewGuid();
+        var first = System.Text.Encoding.UTF8.GetBytes(source + new string(' ', 96 * 1024));
+        var second = System.Text.Encoding.UTF8.GetBytes(source.Replace("First", "Second"));
+        async Task<HttpResponseMessage> Upload(byte[] bytes, Guid? replacement = null, object[]? sections = null)
+        {
+            using var form = new MultipartFormDataContent();
+            form.Add(new ByteArrayContent(bytes), "file", filename);
+            form.Add(JsonContent.Create(new { trainingId, documentId = id, replaceDocumentId = replacement,
+                title = "Original", sortOrder = 0, pageCount = 1, sections = sections ?? [] }), "lesson");
+            return await admin.PostAsync("/api/cent/v1/admin/lesson-files", form);
+        }
+        Assert.Equal(id, (await Json(await Upload(first))).GetProperty("id").GetGuid());
+        Assert.Equal(id, (await Json(await Upload(first))).GetProperty("id").GetGuid());
+        Assert.Equal(id, (await Json(await Upload(second, id))).GetProperty("id").GetGuid());
+        Assert.Equal(second, await admin.GetByteArrayAsync($"/api/cent/v1/admin/resources/{id}/download"));
+        Assert.Equal(HttpStatusCode.Forbidden, (await buyer.GetAsync($"/api/cent/v1/documents/{id}/original")).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await admin.DeleteAsync($"/api/cent/v1/admin/documents/{id}")).StatusCode);
+        using (var scope = factory.Services.CreateScope()) {
+            var db = scope.ServiceProvider.GetRequiredService<CentDbContext>();
+            Assert.False(await db.DocumentOriginals.AnyAsync(x => x.DocumentId == id));
+        }
+        var purchase = await Json(await buyer.PostAsJsonAsync("/api/cent/v1/subject-checkout", new { quoteId = await CourseQuote(buyer), requestId = Guid.NewGuid() }));
+        var order = purchase.GetProperty("id").GetGuid();
+        await Json(await buyer.PostAsJsonAsync($"/api/cent/v1/development/payments/{order}", new { outcome = "success" }));
+        var legacyPage = $"/api/cent/v1/documents/{content.DocId}/pages/1";
+        Assert.Equal("RIFF0000WEBPtest"u8.ToArray(), await buyer.GetByteArrayAsync(legacyPage));
+        Assert.Equal(HttpStatusCode.BadRequest, (await Upload(first, content.DocId, [new { title = "Out of range", startPage = 2 }])).StatusCode);
+        Assert.Equal("RIFF0000WEBPtest"u8.ToArray(), await buyer.GetByteArrayAsync(legacyPage));
+        Assert.Equal(content.DocId, (await Json(await Upload(first, content.DocId))).GetProperty("id").GetGuid());
+        var original = await buyer.GetAsync($"/api/cent/v1/documents/{content.DocId}/original");
+        Assert.Equal(HttpStatusCode.OK, original.StatusCode);
+        Assert.True(original.Headers.CacheControl!.NoStore);
+        Assert.Equal(first, await original.Content.ReadAsByteArrayAsync());
+        Assert.Equal(HttpStatusCode.NotFound, (await buyer.GetAsync(legacyPage)).StatusCode);
+        using var verify = factory.Services.CreateScope();
+        var storage = verify.ServiceProvider.GetRequiredService<CentDbContext>();
+        Assert.Equal(first, (await storage.DocumentOriginals.SingleAsync(x => x.DocumentId == content.DocId)).Bytes);
+        Assert.Empty(await storage.Pages.Where(x => x.DocumentId == content.DocId).ToListAsync());
+        Assert.Equal(trainingId, (await storage.Documents.SingleAsync(x => x.Id == content.DocId)).TrainingId);
+        Assert.Equal("Existing bookmark", (await storage.Sections.SingleAsync(x => x.DocumentId == content.DocId)).Title);
     }
 
     [Fact]

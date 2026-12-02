@@ -2,7 +2,6 @@ using System.IO.Compression;
 using System.Security.Claims;
 using System.Text;
 using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Hosting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 
@@ -11,26 +10,25 @@ namespace Cent.Module;
 internal static class CentResourceDownload
 {
     public static async Task<IResult> Download(Guid id, ClaimsPrincipal actor, CentDbContext db, IConfiguration config,
-        IWebHostEnvironment host, HttpContext http, CancellationToken ct)
+        HttpContext http, CancellationToken ct)
     {
         var document = await db.Documents.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct)
             ?? throw new CentException(404, "not_found", "منبع پیدا نشد.");
 
         if (await CentOriginalLessonFiles.Resolve(db, document, config, ct) is { } original) {
             await RecordDownload(db, actor, id, ct);
-            await CentOriginalLessonFiles.Serve(original, config, host, http);
+            await CentOriginalLessonFiles.Serve(original, id, db, http, ct);
             return Results.Empty;
         }
         http.Response.Headers.ContentSecurityPolicy = "default-src 'none'; sandbox";
-        if (document.SourceId is { } sourceId && await CentDocumentReplacement.UsesImportedHtml(db, id, sourceId, ct)) {
+        if (document.SourceId is { } sourceId && await CentDocumentReplacement.UsesImportedHtml(db, document, ct)) {
             var html = await db.Sources.AsNoTracking().Where(x => x.Id == sourceId).Select(x => x.OriginalHtml).SingleOrDefaultAsync(ct);
             CentModule.Check(!string.IsNullOrWhiteSpace(html), "فایل منبع در دسترس نیست.", 404, "resource_file_missing");
             await RecordDownload(db, actor, id, ct);
             return Results.File(Encoding.UTF8.GetBytes(html!), "text/html; charset=utf-8", $"resource-{id}.html");
         }
 
-        var path = Path.Combine(Path.GetTempPath(), $"cent-resource-{Guid.NewGuid():N}.zip");
-        var file = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 65536, FileOptions.Asynchronous | FileOptions.DeleteOnClose);
+        var file = new MemoryStream();
         try {
             var pageCount = 0;
             using (var archive = new ZipArchive(file, ZipArchiveMode.Create, leaveOpen: true)) {

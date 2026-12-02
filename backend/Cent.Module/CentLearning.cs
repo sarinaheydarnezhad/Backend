@@ -103,7 +103,7 @@ public static class CentLearningEndpoints
         }).RequireAuthorization("CentAdmin:content");
         group.MapGet("/documents/{id:guid}/source-sections", async (Guid id, ClaimsPrincipal p, CentDbContext db, CentAccess access, Microsoft.Extensions.Configuration.IConfiguration config, CancellationToken ct) => {
             var doc = await access.RequireDocument(p.UserId(), id, ct);
-            CentModule.Check(await CentDocumentReplacement.UsesImportedHtml(db, id, doc.SourceId, ct), "این درس منبع متنی ندارد.", 404);
+            CentModule.Check(await CentDocumentReplacement.UsesImportedHtml(db, doc, ct), "این درس منبع متنی ندارد.", 404);
             var general = await CentReaderRollout.General(db, config, doc, ct);
             var granular = general || await CentReaderRollout.Granular(db, config, doc, ct);
             var rows = await db.SourceSections.AsNoTracking().Where(s => s.SourceId == doc.SourceId).OrderBy(s => s.SortOrder)
@@ -114,7 +114,7 @@ public static class CentLearningEndpoints
         group.MapGet("/documents/{id:guid}/source-sections/{sectionId:guid}", async (Guid id, Guid sectionId, ClaimsPrincipal p, CentDbContext db, CentAccess access,
             Microsoft.Extensions.Configuration.IConfiguration config, CentPilotProtection protection, CentReaderProtection readerProtection, HttpContext http, CancellationToken ct) => {
             var doc = await access.RequireDocument(p.UserId(), id, ct);
-            CentModule.Check(await CentDocumentReplacement.UsesImportedHtml(db, id, doc.SourceId, ct) &&
+            CentModule.Check(await CentDocumentReplacement.UsesImportedHtml(db, doc, ct) &&
                 await CentReaderRollout.Granular(db, config, doc, ct), "Section delivery unavailable.", 404);
             var general = await CentReaderRollout.General(db, config, doc, ct);
             using var permit = general ? null : protection.Enter(p.UserId(), http.Connection.RemoteIpAddress?.ToString() ?? "unknown", sectionId);
@@ -141,7 +141,7 @@ public static class CentLearningEndpoints
             ClaimsPrincipal p, CentDbContext db, CentAccess access, Microsoft.Extensions.Configuration.IConfiguration config,
             CentReaderProtection protection, HttpContext http, CancellationToken ct) => {
             var doc = await access.RequireDocument(p.UserId(), id, ct);
-            CentModule.Check(await CentDocumentReplacement.UsesImportedHtml(db, id, doc.SourceId, ct) &&
+            CentModule.Check(await CentDocumentReplacement.UsesImportedHtml(db, doc, ct) &&
                 await CentReaderRollout.General(db, config, doc, ct), "Asset unavailable.", 404);
             await using var permit = await protection.Enter(p.UserId(), http.Connection.RemoteIpAddress?.ToString() ?? "unknown", sectionId, true, ct);
             var section = await db.SourceSections.AsNoTracking().SingleOrDefaultAsync(s => s.Id == sectionId && s.SourceId == doc.SourceId, ct);

@@ -104,6 +104,12 @@ using (var scope = app.Services.CreateScope()) {
     if (!documentColumns.Contains("OriginalFileName"))
         await db.Database.ExecuteSqlRawAsync("ALTER TABLE cent_documents ADD COLUMN OriginalFileName TEXT NULL");
     // EnsureCreated does not add tables to an existing preview database.
+    await db.Database.ExecuteSqlRawAsync("""
+        CREATE TABLE IF NOT EXISTS cent_document_originals (
+            DocumentId TEXT NOT NULL PRIMARY KEY REFERENCES cent_documents(Id) ON DELETE CASCADE,
+            Bytes BLOB NOT NULL
+        )
+        """);
     await db.Database.ExecuteSqlRawAsync("CREATE TABLE IF NOT EXISTS cent_admin_settings (\"Key\" TEXT NOT NULL PRIMARY KEY, \"Value\" INTEGER NOT NULL)");
     if (builder.Configuration.GetValue<bool>("upgrade-google-auth"))
         await GoogleAuthUpgrade.Apply((PreviewDb)db, databasePath);

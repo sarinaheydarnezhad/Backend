@@ -161,14 +161,14 @@ public static class CentAdminConsole
         admin.MapGet("/resources/{id:guid}", async (Guid id, CentDbContext db, IConfiguration config, CancellationToken ct) => {
             var document = await db.Documents.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct); CentModule.Check(document is not null, "منبع پیدا نشد.", 404);
             var original = await CentOriginalLessonFiles.Resolve(db, document!, config, ct);
-            if (!await CentDocumentReplacement.UsesImportedHtml(db, id, document!.SourceId, ct))
-                document.SourceId = null;
+            if (!await CentDocumentReplacement.UsesImportedHtml(db, document!, ct))
+                document!.SourceId = null;
             return Results.Ok(new { document, originalFile = original is null ? null : new { original.Name, original.Format, original.Revision },
                 sections = await db.Sections.AsNoTracking().Where(x => x.DocumentId == id).OrderBy(x => x.StartPage).Select(x => new { x.Title, x.StartPage }).Take(200).ToListAsync(ct),
                 products = await db.Products.AsNoTracking().Where(x => x.TrainingId == document!.TrainingId && x.Kind == "SUBJECT").Select(x => new { x.Title, x.Kind, x.Active }).Take(50).ToListAsync(ct),
                 grantCount = await db.Entitlements.CountAsync(x => x.TrainingId == document!.TrainingId, ct) });
         }).RequireAuthorization("CentAdmin:content");
-        admin.MapGet("/resources/{id:guid}/download", CentResourceDownload.Download).RequireAuthorization("CentAdmin:content");
+        admin.MapGet("/resources/{id:guid}/download", CentResourceDownload.Download).RequireAuthorization("CentAdmin:content").RequireRateLimiting("cent-pages");
         Exams.CentAdminExamDrafts.MapDrafts(admin);
         admin.MapGet("/assessments", async (int? offset, int? limit, CentDbContext db, CancellationToken ct) => {
             var versions = await db.ExamVersions.AsNoTracking().Where(x => x.Status != Exams.CentAdminExamDrafts.TemplateStatus).OrderBy(x => x.Id)

@@ -19,6 +19,7 @@ public class CentDbContext(DbContextOptions<CentDbContext> options) : DbContext(
     public DbSet<CentTraining> Trainings => Set<CentTraining>();
     public DbSet<CentDocument> Documents => Set<CentDocument>();
     public DbSet<CentDocumentPage> Pages => Set<CentDocumentPage>();
+    public DbSet<CentDocumentOriginal> DocumentOriginals => Set<CentDocumentOriginal>();
     public DbSet<CentSection> Sections => Set<CentSection>();
     public DbSet<CentNote> Notes => Set<CentNote>();
     public DbSet<CentProgress> Progress => Set<CentProgress>();
@@ -94,6 +95,10 @@ public class CentDbContext(DbContextOptions<CentDbContext> options) : DbContext(
         b.Entity<CentDocumentPage>(e => {
             e.ToTable("cent_document_pages"); e.HasKey(x => new { x.DocumentId, x.Number });
             e.HasOne<CentDocument>().WithMany().HasForeignKey(x => x.DocumentId).OnDelete(DeleteBehavior.NoAction);
+        });
+        b.Entity<CentDocumentOriginal>(e => {
+            e.ToTable("cent_document_originals"); e.HasKey(x => x.DocumentId);
+            e.HasOne<CentDocument>().WithOne().HasForeignKey<CentDocumentOriginal>(x => x.DocumentId).OnDelete(DeleteBehavior.Cascade);
         });
         b.Entity<CentSection>(e => {
             e.ToTable("cent_document_sections"); e.HasKey(x => x.Id); e.Property(x => x.Title).HasMaxLength(200);

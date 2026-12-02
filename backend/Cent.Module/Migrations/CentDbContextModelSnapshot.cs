@@ -308,6 +308,20 @@ namespace Cent.Module.Migrations
                     b.ToTable("cent_documents", (string)null);
                 });
 
+            modelBuilder.Entity("Cent.Module.CentDocumentOriginal", b =>
+                {
+                    b.Property<Guid>("DocumentId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<byte[]>("Bytes")
+                        .IsRequired()
+                        .HasColumnType("varbinary(max)");
+
+                    b.HasKey("DocumentId");
+
+                    b.ToTable("cent_document_originals", (string)null);
+                });
+
             modelBuilder.Entity("Cent.Module.CentDocumentPage", b =>
                 {
                     b.Property<Guid>("DocumentId")
@@ -1749,6 +1763,15 @@ namespace Cent.Module.Migrations
                         .WithMany()
                         .HasForeignKey("TrainingId")
                         .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Cent.Module.CentDocumentOriginal", b =>
+                {
+                    b.HasOne("Cent.Module.CentDocument", null)
+                        .WithOne()
+                        .HasForeignKey("Cent.Module.CentDocumentOriginal", "DocumentId")
+                        .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });
 

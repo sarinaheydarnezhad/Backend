@@ -146,7 +146,7 @@ public static class CentContentEndpoints
             var document = await access.RequireDocument(p.UserId(), id, ct);
             var original = await CentOriginalLessonFiles.Resolve(db, document, config, ct);
             var sections = await db.Sections.AsNoTracking().Where(s => s.DocumentId == id).OrderBy(s => s.StartPage).ToListAsync(ct);
-            if (original?.Format != "pdf" && await CentDocumentReplacement.UsesImportedHtml(db, id, document.SourceId, ct) && document.OriginalFileHash is null) {
+            if (original?.Format != "pdf" && await CentDocumentReplacement.UsesImportedHtml(db, document, ct)) {
                 var sourceSections = await db.SourceSections.AsNoTracking().Where(s => s.SourceId == document.SourceId).OrderBy(s => s.SortOrder).ToListAsync(ct);
                 sections = sourceSections.Select((s, i) => new CentSection { Title = s.Heading, StartPage = i + 1 }).ToList();
             } else {
@@ -168,7 +168,7 @@ public static class CentContentEndpoints
             var doc = await access.RequireDocument(p.UserId(), id, ct);
             var secured = await CentReaderRollout.General(db, config, doc, ct);
             // Imported HTML cannot expose equivalent PDF/image pages as a bulk-delivery escape hatch.
-            CentModule.Check(!secured || !await CentDocumentReplacement.UsesImportedHtml(db, id, doc.SourceId, ct),
+            CentModule.Check(!secured || !await CentDocumentReplacement.UsesImportedHtml(db, doc, ct),
                 "HTML lessons use protected section delivery.", 404);
             var contentId = Curriculum.CurriculumIdentity.Id($"page:{id}:{page}");
             await using var permit = secured ? await protection.Enter(p.UserId(), http.Connection.RemoteIpAddress?.ToString() ?? "unknown", contentId, false, ct) : null;

@@ -14,9 +14,9 @@ internal static class CentDocumentReplacement
 
     // Only a completed replacement switches an imported lesson to PDF delivery.
     // Its source identity remains available for curriculum and access checks.
-    internal static async Task<bool> UsesImportedHtml(CentDbContext db, Guid documentId, Guid? sourceId, CancellationToken ct) =>
-        sourceId is not null && !(await db.Pages.AnyAsync(p => p.DocumentId == documentId, ct) &&
-            await db.Audit.AnyAsync(a => a.EntityId == documentId && a.Action.StartsWith(ApplyPrefix), ct));
+    internal static async Task<bool> UsesImportedHtml(CentDbContext db, CentDocument doc, CancellationToken ct) =>
+        doc.SourceId is not null && doc.OriginalFileHash is null && !(await db.Pages.AnyAsync(p => p.DocumentId == doc.Id, ct) &&
+            await db.Audit.AnyAsync(a => a.EntityId == doc.Id && a.Action.StartsWith(ApplyPrefix), ct));
 
     public static async Task CheckAllowed(CentDbContext db, CentDocument document, CancellationToken ct)
     {
@@ -55,6 +55,7 @@ internal static class CentDocumentReplacement
             """, ct);
         CentModule.Check(copied == draft!.PageCount, "صفحات PDF جدید کامل نیستند.", 409, "replacement_incomplete");
         await draftPages.ExecuteDeleteAsync(ct);
+        await db.DocumentOriginals.Where(x => x.DocumentId == id).ExecuteDeleteAsync(ct);
         db.Documents.Remove(draft!);
         document.PageCount = draft.PageCount;
         document.OriginalFileHash = null;

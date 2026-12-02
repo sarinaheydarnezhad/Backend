@@ -50,7 +50,7 @@ public static class CentReviewedContent
                     row = Activator.CreateInstance(type)!; type.GetProperty("Id")!.SetValue(row, change.Id); db.Add(row);
                 } else if (change.Before is null) {
                     var fields = row is CentDocument { SourceId: not null } document &&
-                        !await CentDocumentReplacement.UsesImportedHtml(db, document.Id, document.SourceId, ct)
+                        !await CentDocumentReplacement.UsesImportedHtml(db, document, ct)
                         ? change.After.Where(f => f.Key is nameof(CentDocument.SourceId) or nameof(CentDocument.TrainingId))
                         : change.After;
                     foreach (var field in fields)

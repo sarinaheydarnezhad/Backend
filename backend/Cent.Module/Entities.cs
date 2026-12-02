@@ -67,6 +67,12 @@ public sealed class CentDocumentPage
     public int Height { get; set; }
 }
 
+public sealed class CentDocumentOriginal
+{
+    public Guid DocumentId { get; set; }
+    public byte[] Bytes { get; set; } = [];
+}
+
 public sealed class CentSection
 {
     public Guid Id { get; set; } = Guid.NewGuid();
