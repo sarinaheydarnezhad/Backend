@@ -182,6 +182,9 @@ public sealed class CentPractice(CentDbContext db, CentAccess access)
 
 public static class CentPracticeEndpoints
 {
+    private static readonly JsonSerializerOptions QuestionOptionsJson = new() {
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
     public sealed record StartInput(string Kind, Guid RequestId, string? Course = null, Guid? TopicId = null, string? ContentContract = null);
     public sealed record SubmitInput(Dictionary<Guid, int?> Answers);
     public static void MapCentPractice(this RouteGroupBuilder group)
@@ -197,11 +200,13 @@ public static class CentPracticeEndpoints
             .Where(a => a.UserId == p.UserId() && a.SubmittedAt != null).OrderByDescending(a => a.CreatedAt)
             .Select(a => new { a.Id, a.Kind, a.CreatedAt, a.ResultJson }).Take(100).ToListAsync(ct)));
         var admin = group.MapGroup("/admin/questions").RequireAuthorization("CentAdmin:exams");
+        admin.MapPost("/import", CentQuestionImport.Import);
         admin.MapDelete("/{id:guid}", async (Guid id, ClaimsPrincipal p, CentDbContext db, CancellationToken ct) => {
             await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct);
             var row = await CentAdminManagement.Find(db.Questions, id, "سؤال", ct);
             CentAdminManagement.Block(row.ImportKey != null, "نسخه واردشده محتوا");
             CentAdminManagement.Block(await db.AttemptQuestions.AnyAsync(x => x.QuestionId == id, ct), "سوابق آزمون یا تمرین");
+            CentAdminManagement.Block(await Exams.CentAdminExamDrafts.IsReferenced(id, db, ct), "سؤال‌های یک نسخه آزمون");
             CentAdminManagement.Block(row.Active, "بانک سؤال منتشرشده");
             db.Questions.Remove(row);
             await CentAdminManagement.Save(db, p, "DELETE_QUESTION", id, ct);
@@ -211,12 +216,8 @@ public static class CentPracticeEndpoints
         admin.MapGet("/", async (CentDbContext db, CancellationToken ct) => Results.Ok((await db.Questions.AsNoTracking().OrderBy(q => q.Topic).Take(100).ToListAsync(ct))
             .Select(q => new { q.Id, q.Subject, q.Topic, q.TopicId, q.Difficulty, q.Text, options = JsonSerializer.Deserialize<string[]>(q.OptionsJson), q.CorrectAnswer, q.Explanation, q.Kind, q.Active })));
         admin.MapPut("/{id:guid}", async (Guid id, QuestionInput input, ClaimsPrincipal p, CentDbContext db, CancellationToken ct) => {
-            CentModule.Check(id != Guid.Empty && input.Difficulty is "easy" or "medium" or "hard" && Exams.CentAdminExamDrafts.ValidKind(input.Kind), "نوع سؤال معتبر نیست.");
-            CentModule.Check(input.Text is { Length: > 0 and <= 8000 } &&
-                (input.TopicId.HasValue || (input.Topic?.Trim().Length is > 0 and <= 500)) &&
-                input.Explanation is { Length: <= 8000 }, "متن و موضوع سؤال را بررسی کنید.");
-            CentModule.Check(input.Options is { Length: >= 3 } && input.Options.All(s => s is { Length: <= 1000 } && !string.IsNullOrWhiteSpace(s)) &&
-                input.CorrectAnswer >= 0 && input.CorrectAnswer < input.Options.Length, "حداقل سه گزینه غیرخالی و یک گزینه صحیح لازم است.");
+            CentModule.Check(id != Guid.Empty, "شناسه سؤال معتبر نیست.");
+            ValidateQuestion(input);
             var row = await db.Questions.SingleOrDefaultAsync(q => q.Id == id, ct);
             var previousSubject = row?.Subject;
             var subject = await db.Courses.Where(c => c.Code == input.Subject && (c.Active || c.Code == previousSubject))
@@ -230,10 +231,31 @@ public static class CentPracticeEndpoints
                 CentModule.Check(linked is not null, "موضوع با درس انتخاب‌شده سازگار نیست.");
                 topic = linked!.Title;
             }
-            row.TopicId = input.TopicId;
-            row.Subject = subject!; row.Topic = topic; row.Difficulty = input.Difficulty; row.Kind = input.Kind; row.Text = input.Text;
-            row.OptionsJson = JsonSerializer.Serialize(input.Options); row.CorrectAnswer = input.CorrectAnswer; row.Explanation = input.Explanation; row.Active = input.Active;
+            if (row.Subject != "" && (row.Subject != subject || row.Kind != input.Kind || row.TopicId != input.TopicId || row.Topic != topic))
+                CentAdminManagement.Block(await Exams.CentAdminExamDrafts.IsReferenced(id, db, ct), "درس، کاربرد یا مبحث سؤال در یک نسخه آزمون");
+            ApplyQuestion(row, input with { Subject = subject!, Topic = topic });
             CentAdminEndpoints.Audit(db, p, "SAVE_QUESTION", id); await db.SaveChangesAsync(ct); return Results.Ok(new { row.Id });
         });
+    }
+
+    internal static void ValidateQuestion(QuestionInput input)
+    {
+        CentModule.Check(input.Difficulty is "easy" or "medium" or "hard" && Exams.CentAdminExamDrafts.ValidKind(input.Kind),
+            "سختی یا کاربرد سؤال معتبر نیست.");
+        CentModule.Check(input.Text is { Length: > 0 and <= 8000 } && !string.IsNullOrWhiteSpace(input.Text) &&
+            (input.TopicId.HasValue || (input.Topic?.Trim().Length is > 0 and <= 500)) &&
+            input.Explanation is { Length: <= 8000 }, "متن و موضوع سؤال را بررسی کنید.");
+        CentModule.Check(input.Options is { Length: >= 3 } && input.Options.All(s => s is { Length: <= 1000 } && !string.IsNullOrWhiteSpace(s)) &&
+            input.Options.Select(s => s.Trim()).Distinct(StringComparer.Ordinal).Count() == input.Options.Length &&
+            input.CorrectAnswer >= 0 && input.CorrectAnswer < input.Options.Length, "حداقل سه گزینه متفاوت و یک گزینه صحیح لازم است.");
+        CentModule.Check(JsonSerializer.Serialize(input.Options, QuestionOptionsJson).Length <= 8000, "متن مجموع گزینه‌ها بیش از حد طولانی است.");
+    }
+
+    internal static void ApplyQuestion(CentQuestion row, QuestionInput input)
+    {
+        row.TopicId = input.TopicId;
+        row.Subject = input.Subject; row.Topic = input.Topic ?? ""; row.Difficulty = input.Difficulty; row.Kind = input.Kind; row.Text = input.Text;
+        row.OptionsJson = JsonSerializer.Serialize(input.Options, QuestionOptionsJson);
+        row.CorrectAnswer = input.CorrectAnswer; row.Explanation = input.Explanation; row.Active = input.Active;
     }
 }

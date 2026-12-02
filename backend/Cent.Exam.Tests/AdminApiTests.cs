@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Xml.Linq;
 using Cent.Module;
 using Cent.Module.Curriculum;
 using Cent.Module.Exams;
@@ -19,6 +20,173 @@ namespace Cent.Exam.Tests;
 
 public sealed class AdminApiTests
 {
+    [Fact]
+    public async Task Excel_import_is_atomic_and_returns_editable_questions_without_duplicates()
+    {
+        await using var f = await Host.Create(examsEnabled: true);
+        const string prefix = "/api/cent/v1/admin/questions";
+        const string subject = "excel-import-math";
+        await f.WithDb(async db => {
+            db.Courses.Add(new CentCourse { Code = subject, Title = "Excel import fixture" });
+            await db.SaveChangesAsync();
+        });
+        string[] columns = ["subject", "topic", "difficulty", "kind", "question", "option_1", "option_2", "option_3", "correct_option", "explanation"];
+        string[] first = [subject, "Numbers", "easy", "diagnostic", "First imported question", "A", "B", "C", "۲", "The second choice."];
+        string[] second = [subject, "Numbers", "medium", "simulator", "Second imported question", "D", "E", "F", "1", "The first choice."];
+        var workbook = QuestionWorkbook(columns, first, second);
+        async Task<HttpResponseMessage> Upload(byte[] data)
+        {
+            using var form = new MultipartFormDataContent();
+            form.Add(new ByteArrayContent(data), "file", "questions.xlsx");
+            return await f.Client.PostAsync(prefix + "/import", form);
+        }
+
+        f.As("STUDENT");
+        Assert.Equal(HttpStatusCode.Forbidden, (await Upload(workbook)).StatusCode);
+        f.As("ExamManager");
+        Assert.Equal(HttpStatusCode.BadRequest, (await Upload([1, 2, 3])).StatusCode);
+        var invalid = second.ToArray();
+        invalid[8] = "0";
+        var rejectedResponse = await Upload(QuestionWorkbook(columns, first, invalid));
+        Assert.True(rejectedResponse.IsSuccessStatusCode, await rejectedResponse.Content.ReadAsStringAsync());
+        var rejected = await Json(rejectedResponse);
+        Assert.Equal(0, rejected.GetProperty("inserted").GetInt32());
+        Assert.Equal(3, rejected.GetProperty("errors")[0].GetProperty("row").GetInt32());
+        await f.WithDb(async db => Assert.Equal(0, await db.Questions.CountAsync(q => q.Subject == subject)));
+
+        var imported = await Json(await Upload(workbook));
+        Assert.Equal(2, imported.GetProperty("inserted").GetInt32());
+        Assert.Equal(0, imported.GetProperty("errors").GetArrayLength());
+        var questions = imported.GetProperty("questions");
+        var id = questions[0].GetProperty("id").GetGuid();
+        Assert.Equal(1, questions[0].GetProperty("correctAnswer").GetInt32());
+        Assert.False(questions[0].GetProperty("active").GetBoolean());
+        var repeated = await Json(await Upload(workbook));
+        Assert.Equal(0, repeated.GetProperty("inserted").GetInt32());
+        Assert.Equal(2, repeated.GetProperty("alreadyImported").GetInt32());
+        Assert.Equal(id, repeated.GetProperty("questions")[0].GetProperty("id").GetGuid());
+
+        var edit = new { subject, topic = "Numbers", difficulty = "easy", kind = "diagnostic", text = "Edited after import",
+            options = new[] { "A", "B", "C" }, correctAnswer = 2, explanation = "Updated explanation", active = false };
+        Assert.Equal(HttpStatusCode.BadRequest, (await f.Client.PutAsJsonAsync($"{prefix}/{id}", edit with { correctAnswer = 3 })).StatusCode);
+        (await f.Client.PutAsJsonAsync($"{prefix}/{id}", edit)).EnsureSuccessStatusCode();
+        await f.WithDb(async db => Assert.Equal(edit.text, (await db.Questions.FindAsync(id))!.Text));
+        Assert.Equal(HttpStatusCode.NoContent, (await f.Client.DeleteAsync($"{prefix}/{id}")).StatusCode);
+        await f.WithDb(async db => Assert.Equal(1, await db.Questions.CountAsync(q => q.Subject == subject)));
+    }
+
+    [Fact]
+    public async Task Exam_excel_validates_each_section_and_commits_bank_questions_with_the_new_draft()
+    {
+        await using var f = await Host.Create(examsEnabled: true);
+        const string math = "excel-exam-math";
+        const string logic = "excel-exam-logic";
+        const string admin = "/api/cent/v1/admin";
+        const string excel = admin + "/assessment-drafts/excel";
+        var existing = new CentQuestion { Subject = math, Topic = "Numbers", Kind = "diagnostic",
+            Text = "Existing bank question", OptionsJson = "[\"A\",\"B\",\"C\"]", CorrectAnswer = 1 };
+        await f.WithDb(async db => {
+            db.AddRange(new CentCourse { Code = math, Title = "Math Excel" }, new CentCourse { Code = logic, Title = "Logic Excel" }, existing);
+            await db.SaveChangesAsync();
+        });
+        f.As("ExamManager");
+        var template = await Json(await f.Client.PutAsJsonAsync(admin + "/assessment-templates/diagnostic", new {
+            kind = "diagnostic", revision = 0, sections = new[] {
+                new { subjectId = math, topic = "Numbers", questionCount = 2, durationMinutes = 10 },
+                new { subjectId = logic, topic = "Deduction", questionCount = 1, durationMinutes = 10 }
+            }
+        }));
+        var requestId = Guid.NewGuid();
+        var draftId = $"custom-{requestId:N}";
+        var input = new { requestId, label = "Exam built from Excel", kind = "diagnostic",
+            templateRevision = template.GetProperty("revision").GetInt32(), sections = new[] {
+                new { subjectId = math, questionIds = new[] { existing.Id } },
+                new { subjectId = logic, questionIds = Array.Empty<Guid>() }
+            } };
+        string[] columns = ["subject", "topic", "difficulty", "kind", "question", "option_1", "option_2", "option_3", "correct_option"];
+        string[] mathRow = ["", "", "easy", "", "Math question from workbook", "A", "B", "C", "2"];
+        string[] logicRow = ["", "", "medium", "", "Logic question from workbook", "X", "Y", "Z", "3"];
+        var mathFile = QuestionWorkbook(columns, mathRow);
+        async Task<HttpResponseMessage> Save(string path, byte[] logicFile)
+        {
+            using var form = new MultipartFormDataContent();
+            form.Add(new StringContent(JsonSerializer.Serialize(input)), "draft");
+            form.Add(new ByteArrayContent(mathFile), math, "math.xlsx");
+            form.Add(new ByteArrayContent(logicFile), logic, "logic.xlsx");
+            return await f.Client.PostAsync(path, form);
+        }
+
+        var wrongTopic = logicRow.ToArray();
+        wrongTopic[1] = "Different topic";
+        Assert.Equal(HttpStatusCode.BadRequest, (await Save(excel, QuestionWorkbook(columns, logicRow, logicRow))).StatusCode);
+        var topicError = await Save(excel, QuestionWorkbook(columns, wrongTopic));
+        Assert.Equal(HttpStatusCode.BadRequest, topicError.StatusCode);
+        Assert.Contains("Logic Excel", (await JsonDocument.ParseAsync(await topicError.Content.ReadAsStreamAsync())).RootElement.GetProperty("message").GetString());
+        var file = QuestionWorkbook(columns, logicRow);
+        var preview = await Json(await Save(excel + "/preview", file));
+        Assert.Equal(3, preview.GetProperty("questions").GetArrayLength());
+        await f.WithDb(async db => {
+            Assert.Equal(1, await db.Questions.CountAsync(q => q.Subject == math || q.Subject == logic));
+            Assert.False(await db.ExamVersions.AnyAsync(v => v.Id == draftId));
+        });
+        Assert.Equal(draftId, (await Json(await Save(excel, file))).GetProperty("id").GetString());
+        Assert.Equal(draftId, (await Json(await Save(excel, file))).GetProperty("id").GetString());
+        await f.WithDb(async db => {
+            var version = await db.ExamVersions.SingleAsync(v => v.Id == draftId);
+            using var definition = JsonDocument.Parse(version.DefinitionJson);
+            Assert.False(definition.RootElement.TryGetProperty("questions", out _));
+            var ids = definition.RootElement.GetProperty("questionIds").EnumerateArray().Select(id => id.GetGuid()).ToArray();
+            Assert.Equal(existing.Id, ids[0]);
+            Assert.Equal(preview.GetProperty("questions").EnumerateArray().Select(q => q.GetProperty("id").GetGuid()), ids);
+            Assert.Equal(3, await db.Questions.CountAsync(q => q.Subject == math || q.Subject == logic));
+            Assert.Equal(ids.Length, await db.Questions.CountAsync(q => ids.Contains(q.Id)));
+            Assert.Equal("Deduction", (await db.Questions.SingleAsync(q => q.Id == ids[2])).Topic);
+        });
+    }
+
+    private static byte[] QuestionWorkbook(params string[][] rows)
+    {
+        using var buffer = new MemoryStream();
+        using (var zip = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true)) {
+            void Add(string name, string content)
+            {
+                using var writer = new StreamWriter(zip.CreateEntry(name).Open());
+                writer.Write(content);
+            }
+            Add("[Content_Types].xml", """
+                <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+                  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+                  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+                  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+                </Types>
+                """);
+            Add("_rels/.rels", """
+                <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+                </Relationships>
+                """);
+            Add("xl/workbook.xml", """
+                <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+                  <sheets><sheet name="Questions" sheetId="1" r:id="rId1"/></sheets>
+                </workbook>
+                """);
+            Add("xl/_rels/workbook.xml.rels", """
+                <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+                </Relationships>
+                """);
+            XNamespace ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+            var sheet = new XElement(ns + "worksheet",
+                new XElement(ns + "dimension", new XAttribute("ref", $"A1:{(char)('A' + rows[0].Length - 1)}{rows.Length}")),
+                new XElement(ns + "sheetData",
+                rows.Select((row, i) => new XElement(ns + "row", new XAttribute("r", i + 1),
+                    row.Select((value, j) => new XElement(ns + "c", new XAttribute("r", $"{(char)('A' + j)}{i + 1}"),
+                        new XAttribute("t", "inlineStr"), new XElement(ns + "is", new XElement(ns + "t", value))))))));
+            Add("xl/worksheets/sheet1.xml", sheet.ToString(SaveOptions.DisableFormatting));
+        }
+        return buffer.ToArray();
+    }
+
     private sealed class Host : IAsyncDisposable
     {
         public SqliteConnection Connection = new("Data Source=:memory:");
@@ -701,6 +869,55 @@ public sealed class AdminApiTests
             discountPriceRial = paid ? (int?)150_000 : null, subscriptionOnly = subscription,
         })).EnsureSuccessStatusCode();
 
+        if (mode == "free") {
+            f.As("STUDENT");
+            var oldRun = await Json(await f.Client.PostAsJsonAsync(attempts, new { requestId = Guid.NewGuid(), examVersionId = id, configurationRevision = id }));
+            var oldId = oldRun.GetProperty("attemptId").GetGuid();
+            f.As("ExamManager");
+            await f.WithDb(async db => {
+                (await db.Questions.FindAsync(bank.Id))!.ImportKey = "shared-imported-question";
+                await db.SaveChangesAsync();
+            });
+            var other = await Json(await f.Client.PostAsJsonAsync(drafts, input with { requestId = Guid.NewGuid() }));
+            var otherId = other.GetProperty("id").GetString();
+            var linked = await Json(await f.Client.PostAsJsonAsync(drafts, input with { requestId = Guid.NewGuid() }));
+            var linkedId = linked.GetProperty("id").GetString();
+            var otherRevision = other.GetProperty("revision").GetInt32();
+            var editPath = $"{drafts}/questions/{bank.Id}";
+            var shared = new { scope = "shared", copyId = (Guid?)null, text = "Edited bank question", options = new[] { "A", "B", "D" },
+                correctAnswer = 2, explanation = "Shared answer", examId = otherId, revision = otherRevision };
+            var update = await Json(await f.Client.PutAsJsonAsync(editPath, shared));
+            Assert.Equal(otherRevision, update.GetProperty("revision").GetInt32());
+            var copyId = Guid.NewGuid();
+            var copy = shared with { scope = "copy", copyId = copyId,
+                revision = otherRevision, text = "Question for one draft", correctAnswer = 0 };
+            Assert.Equal(copyId, (await Json(await f.Client.PutAsJsonAsync(editPath, copy))).GetProperty("id").GetGuid());
+            Assert.Equal(copyId, (await Json(await f.Client.PutAsJsonAsync(editPath, copy))).GetProperty("id").GetGuid());
+            async Task<JsonElement> Selected(string? exam) => (await Json(await f.Client.GetAsync($"{admin}/assessments/{exam}")))
+                .GetProperty("draft").GetProperty("questions")[0];
+            Assert.Equal("Question for one draft", (await Selected(otherId)).GetProperty("text").GetString());
+            Assert.Equal("Edited bank question", (await Selected(linkedId)).GetProperty("text").GetString());
+            Assert.Equal("Edited bank question", (await Selected(id)).GetProperty("text").GetString());
+            var final = await Selected(otherId);
+            Assert.Equal(copyId, final.GetProperty("bankQuestionId").GetGuid());
+            Assert.Equal(0, final.GetProperty("correctAnswer").GetInt32());
+            Assert.Equal(bank.Id, (await Selected(linkedId)).GetProperty("bankQuestionId").GetGuid());
+            await f.WithDb(async db => {
+                Assert.Equal("Edited bank question", (await db.Questions.FindAsync(bank.Id))!.Text);
+                Assert.Equal("shared-imported-question", (await db.Questions.FindAsync(bank.Id))!.ImportKey);
+                Assert.False((await db.Questions.FindAsync(copyId))!.Active);
+                var stored = JsonDocument.Parse((await db.ExamVersions.FindAsync(otherId))!.DefinitionJson).RootElement;
+                Assert.False(stored.TryGetProperty("questions", out _));
+                Assert.Equal(copyId, stored.GetProperty("questionIds")[0].GetGuid());
+            });
+            f.As("STUDENT");
+            var oldContent = await Json(await f.Client.GetAsync($"{attempts}/{oldId}/active-section"));
+            Assert.Equal("Bank original", oldContent.GetProperty("questions")[0].GetProperty("stem").GetString());
+            (await f.Client.PostAsJsonAsync($"{attempts}/{oldId}/complete", new { commandId = Guid.NewGuid(),
+                sectionId = oldRun.GetProperty("activeSection").GetProperty("sectionId").GetGuid(),
+                expectedRevision = oldRun.GetProperty("revision").GetInt32(), confirmForfeitRemainingTime = true })).EnsureSuccessStatusCode();
+        }
+
         f.As("STUDENT");
         var request = new { requestId = Guid.NewGuid(), examVersionId = id, configurationRevision = id };
         if (subscription) {
@@ -741,6 +958,7 @@ public sealed class AdminApiTests
             Assert.Equal(HttpStatusCode.Conflict, (await f.Client.PostAsync($"{publicExams}/{id}/checkout", null)).StatusCode);
         }
         Assert.Equal(bank.Id, question.GetProperty("questionId").GetGuid());
+        if (mode == "free") Assert.Equal("Edited bank question", question.GetProperty("stem").GetString());
         Assert.False(question.TryGetProperty("correctOptionId", out _));
         (await f.Client.PostAsJsonAsync($"{attempts}/{attempt}/complete", new {
             commandId = Guid.NewGuid(), sectionId = section.GetProperty("sectionId").GetGuid(),
@@ -755,6 +973,17 @@ public sealed class AdminApiTests
             Assert.Equal(HttpStatusCode.Forbidden, (await f.Client.PostAsJsonAsync(attempts, request with { requestId = Guid.NewGuid() })).StatusCode);
             var secondPurchase = await Json(await f.Client.PostAsync($"{publicExams}/{id}/checkout", null));
             Assert.NotEqual(request.requestId, secondPurchase.GetProperty("id").GetGuid());
+        } else if (mode == "free") {
+            f.As("ExamManager");
+            var detail = await Json(await f.Client.GetAsync($"{admin}/assessments/{id}"));
+            var liveCopy = Guid.NewGuid();
+            await Json(await f.Client.PutAsJsonAsync($"{drafts}/questions/{bank.Id}", new { scope = "copy", copyId = liveCopy,
+                text = "Published exam replacement", options = new[] { "A", "B", "D" }, correctAnswer = 1,
+                explanation = "Local to this version", examId = id, revision = detail.GetProperty("version").GetProperty("revision").GetInt32() }));
+            f.As("STUDENT");
+            var fresh = await Json(await f.Client.PostAsJsonAsync(attempts, request with { requestId = Guid.NewGuid() }));
+            var freshContent = await Json(await f.Client.GetAsync($"{attempts}/{fresh.GetProperty("attemptId").GetGuid()}/active-section"));
+            Assert.Equal(liveCopy, freshContent.GetProperty("questions")[0].GetProperty("questionId").GetGuid());
         } else {
             Assert.NotEqual(attempt, (await Json(await f.Client.PostAsJsonAsync(attempts, request with { requestId = Guid.NewGuid() }))).GetProperty("attemptId").GetGuid());
         }

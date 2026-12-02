@@ -121,7 +121,8 @@ public sealed class CentExamService(ICentExamStore store, ICentMockAdmission adm
                 if (draft.SubscriptionOnly) CentModule.Check(await store.HasSubscription(owner, ct),
                     "برای شروع این آزمون اشتراک فعال لازم است.", 403, "exam_access_required");
                 if (draft.PriceRial > 0) await store.AuthorizePaidStart(owner, row.Id, input.RequestId, ct);
-                var bankRun = CentExamAssembly.Assemble(owner, input.RequestId, d, CentAdminExamDrafts.Manifest(d, draft),
+                var resolved = await CentAdminExamDrafts.Resolve(draft, store.BankQuestions, ct);
+                var bankRun = CentExamAssembly.Assemble(owner, input.RequestId, d, CentAdminExamDrafts.Manifest(d, resolved),
                     CentAdminExamDrafts.BankPolicy, now, bankExam: true);
                 return (bankRun, new StartedMockExam(true, State(bankRun, now)));
             }

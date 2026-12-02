@@ -7,6 +7,7 @@ public interface ICentExamStore
 {
     Task<CentExamVersion[]> Versions(CancellationToken ct);
     Task<CentExamContentRelease?> Release(string id, CancellationToken ct);
+    Task<CentQuestion[]> BankQuestions(Guid[] ids, CancellationToken ct) => Task.FromResult(Array.Empty<CentQuestion>());
     Task<T> Start<T>(Guid owner, Guid requestId, Func<CentExamRun?, DateTimeOffset, Task<(CentExamRun Run, T Value)>> operation, CancellationToken ct);
     Task<T> Execute<T>(Guid owner, Guid id, Func<CentExamRun, DateTimeOffset, T> operation, CancellationToken ct);
     Task<Guid[]> History(Guid owner, Guid? before, int limit, CancellationToken ct);
@@ -22,6 +23,7 @@ public sealed class CentExamStore(CentDbContext db, TimeProvider clock) : ICentE
 {
     public Task<CentExamVersion[]> Versions(CancellationToken ct) => db.ExamVersions.AsNoTracking().OrderBy(v => v.Id).ToArrayAsync(ct);
     public Task<CentExamContentRelease?> Release(string id, CancellationToken ct) => db.ExamContentReleases.AsNoTracking().SingleOrDefaultAsync(r => r.Id == id, ct);
+    public Task<CentQuestion[]> BankQuestions(Guid[] ids, CancellationToken ct) => CentAdminExamDrafts.LoadBank(db, ids, ct);
     private bool IsPreview => db.Database.ProviderName == "Microsoft.EntityFrameworkCore.Sqlite";
     private void RequireProvider() => CentModule.Check(db.Database.IsSqlServer() || IsPreview,
         "Versioned Mock Exams require SQL Server or SQLite.", 409, "unsupported_exam_contract");

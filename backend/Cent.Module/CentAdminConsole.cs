@@ -183,14 +183,21 @@ public static class CentAdminConsole
         admin.MapGet("/assessments/{id}", async (string id, CentDbContext db, CancellationToken ct) => {
             var version = await db.ExamVersions.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id && x.Status != Exams.CentAdminExamDrafts.TemplateStatus, ct); CentModule.Check(version is not null, "نسخه آزمون پیدا نشد.", 404);
             var draft = Exams.CentAdminExamDrafts.IsCustom(id) ? Exams.CentExamJson.Read<Exams.CentAdminExamDrafts.Draft>(version!.DefinitionJson) : null;
-            return Results.Ok(new { version, draft, attempts = await db.MockAttempts.CountAsync(x => x.ExamVersionId == id, ct) });
+            if (draft is not null) draft = await Exams.CentAdminExamDrafts.Resolve(draft, (ids, token) => Exams.CentAdminExamDrafts.LoadBank(db, ids, token), ct);
+            var definition = draft is null ? Exams.CentExamJson.Read<Exams.ExamDefinition>(version!.DefinitionJson) : null;
+            var manifestJson = definition?.ContentReleaseId is { } releaseId
+                ? await db.ExamContentReleases.AsNoTracking().Where(r => r.Id == releaseId && r.ExamVersionId == id)
+                    .Select(r => r.ManifestJson).SingleOrDefaultAsync(ct) : null;
+            var pool = manifestJson is null ? null : Exams.CentExamJson.Read<Exams.ExamContentManifest>(manifestJson);
+            var attempts = await db.MockAttempts.CountAsync(x => x.ExamVersionId == id, ct);
+            return Results.Ok(new { version, draft, pool, attempts });
         }).RequireAuthorization("CentAdmin:exams");
-        admin.MapGet("/question-bank", async (int? page, int? size, string? search, string? status, string? subject, string? kind, string? topic, Guid? topicId, CentDbContext db, CancellationToken ct) => {
+        admin.MapGet("/question-bank", async (int? page, int? size, string? search, string? status, string? subject, string? kind, string? topic, Guid? topicId, Guid? id, CentDbContext db, CancellationToken ct) => {
             var q = Search(search); return Results.Ok(await List(db.Questions.AsNoTracking().Where(x => (q == "" || x.Text.Contains(q) || x.Topic.Contains(q) || db.Topics.Any(t => t.Id == x.TopicId && t.Title.Contains(q))) &&
                 (status == null || status == "" || status == "published" && x.Active || status == "draft" && !x.Active) &&
-                (subject == null || x.Subject == subject) && (kind == null || x.Kind == kind) && (topicId == null || x.TopicId == topicId) && (topic == null || x.Topic == topic)).OrderBy(x => x.Subject).ThenBy(x => x.Id)
+                (id == null || x.Id == id) && (subject == null || x.Subject == subject) && (kind == null || x.Kind == kind) && (topicId == null || x.TopicId == topicId) && (topic == null || x.Topic == topic)).OrderBy(x => x.Subject).ThenBy(x => x.Id)
                 .Select(x => new { x.Id, x.Subject, topic = db.Topics.Where(t => t.Id == x.TopicId).Select(t => t.Title).FirstOrDefault() ?? x.Topic,
-                    x.TopicId, x.Difficulty, x.Text, x.OptionsJson, x.CorrectAnswer, x.Explanation, x.Kind, x.Active, managedByRelease = x.ImportKey != null }), page, size, ct));
+                    x.TopicId, x.Difficulty, x.Text, x.OptionsJson, x.CorrectAnswer, x.Explanation, x.FigureSvg, x.Kind, x.Active, managedByRelease = x.ImportKey != null }), page, size, ct));
         }).RequireAuthorization("CentAdmin:exams");
         admin.MapGet("/curriculum", async (CentDbContext db, CancellationToken ct) => Results.Ok(new {
             courses = await db.Courses.AsNoTracking().OrderBy(x => x.SortOrder).ToListAsync(ct), sources = await db.Sources.CountAsync(ct),

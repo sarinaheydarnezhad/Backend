@@ -904,6 +904,25 @@ BEGIN
     VALUES (N'20261202140000_StoreOriginalLessonBytes', N'10.0.11');
 END;
 
+IF NOT EXISTS (SELECT 1 FROM [cent_migrations_history] WHERE [MigrationId] = N'20261202160000_UseBankReferencesForCustomExams')
+BEGIN
+    UPDATE v SET [DefinitionJson] = JSON_MODIFY(JSON_MODIFY(v.[DefinitionJson], '$.questions', NULL),
+        '$.questionIds', JSON_QUERY(CONCAT('[', COALESCE(refs.QuestionIds, ''), ']')))
+    FROM [dbo].[cent_exam_versions] v
+    CROSS APPLY (
+        SELECT COUNT(*) AS Total, COUNT(b.[Id]) AS Linked,
+            STRING_AGG(CONVERT(nvarchar(max), CONCAT('"', LOWER(CONVERT(varchar(36), b.[Id])), '"')), ',')
+                WITHIN GROUP (ORDER BY TRY_CONVERT(int, q.[key])) AS QuestionIds
+        FROM OPENJSON(v.[DefinitionJson], '$.questions') q
+        LEFT JOIN [dbo].[cent_questions] b ON b.[Id] = TRY_CONVERT(uniqueidentifier, JSON_VALUE(q.[value], '$.bankQuestionId'))
+    ) refs
+    WHERE v.[Id] LIKE 'custom-%' AND JSON_QUERY(v.[DefinitionJson], '$.questions') IS NOT NULL
+        AND JSON_QUERY(v.[DefinitionJson], '$.questionIds') IS NULL AND refs.Total = refs.Linked;
+
+    INSERT INTO [cent_migrations_history] ([MigrationId], [ProductVersion])
+    VALUES (N'20261202160000_UseBankReferencesForCustomExams', N'10.0.11');
+END;
+
 COMMIT;
 GO
 
