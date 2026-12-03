@@ -22,7 +22,7 @@ public interface ICentExamStore
 public sealed class CentExamStore(CentDbContext db, TimeProvider clock) : ICentExamStore
 {
     public Task<CentExamVersion[]> Versions(CancellationToken ct) => db.ExamVersions.AsNoTracking().OrderBy(v => v.Id).ToArrayAsync(ct);
-    public Task<CentExamContentRelease?> Release(string id, CancellationToken ct) => db.ExamContentReleases.AsNoTracking().SingleOrDefaultAsync(r => r.Id == id, ct);
+    public Task<CentExamContentRelease?> Release(string id, CancellationToken ct) => db.ExamContentReleases.AsNoTracking().Include(r => r.Questions).SingleOrDefaultAsync(r => r.Id == id, ct);
     public Task<CentQuestion[]> BankQuestions(Guid[] ids, CancellationToken ct) => CentAdminExamDrafts.LoadBank(db, ids, ct);
     private bool IsPreview => db.Database.ProviderName == "Microsoft.EntityFrameworkCore.Sqlite";
     private void RequireProvider() => CentModule.Check(db.Database.IsSqlServer() || IsPreview,

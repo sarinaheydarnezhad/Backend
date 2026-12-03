@@ -167,12 +167,14 @@ public sealed class CentCurriculumImporter(CentDbContext db)
             var definition = Exams.CentExamBlueprints.ForContent(release.Id, release.SyllabusRevisionId);
             var manifest = CurriculumReleases.Manifest(package, definition);
             var manifestId = release.Id + ":current";
-            var existingManifest = await db.ExamContentReleases.FindAsync([manifestId], ct);
-            var manifestJson = Exams.CentExamJson.Write(manifest);
-            if (existingManifest is null) db.ExamContentReleases.Add(new Exams.CentExamContentRelease {
-                Id = manifestId, ExamVersionId = manifest.ExamVersionId, SyllabusRevisionId = manifest.SyllabusRevisionId,
-                ManifestJson = manifestJson });
-            else RequireSame(existingManifest.ManifestJson, manifestJson, manifestId);
+            var existingRelease = await db.ExamContentReleases.Include(r => r.Questions).SingleOrDefaultAsync(r => r.Id == manifestId, ct);
+            var importedRelease = Exams.CentExamReleaseContent.Create(manifestId, manifest);
+            if (existingRelease is null) db.ExamContentReleases.Add(importedRelease);
+            else {
+                RequireSame(Exams.CentExamReleaseContent.ReadSelection(existingRelease),
+                    Exams.CentExamReleaseContent.ReadSelection(importedRelease), manifestId);
+                RequireSame(existingRelease.Questions.OrderBy(q => q.Position).ToArray(), importedRelease.Questions.ToArray(), manifestId);
+            }
             var version = await db.ExamVersions.FindAsync([definition.ExamVersionId], ct);
             var definitionJson = Exams.CentExamJson.Write(definition);
             if (version is null) db.ExamVersions.Add(new Exams.CentExamVersion { Id = definition.ExamVersionId,

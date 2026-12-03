@@ -98,6 +98,30 @@ app.UseSwaggerUI(options => options.SwaggerEndpoint("/openapi/v1.json", "Cent AP
 using (var scope = app.Services.CreateScope()) {
     var db = scope.ServiceProvider.GetRequiredService<CentDbContext>();
     await db.Database.EnsureCreatedAsync();
+    var releaseColumns = await db.Database.SqlQueryRaw<string>("SELECT name AS Value FROM pragma_table_info('cent_exam_content_releases')").ToListAsync();
+    if (releaseColumns.Contains("ManifestJson")) {
+        await using var releaseUpgrade = await db.Database.BeginTransactionAsync();
+        await db.Database.ExecuteSqlRawAsync("""
+            CREATE TABLE cent_exam_release_questions (
+                ReleaseId TEXT NOT NULL REFERENCES cent_exam_content_releases(Id) ON DELETE CASCADE,
+                QuestionId TEXT NOT NULL REFERENCES cent_questions(Id),
+                Position INTEGER NOT NULL,
+                RevisionId TEXT NOT NULL,
+                GroupRevisionId TEXT NULL,
+                PassageRevisionId TEXT NULL,
+                PRIMARY KEY (ReleaseId, QuestionId)
+            );
+            CREATE INDEX IX_cent_exam_release_questions_QuestionId ON cent_exam_release_questions (QuestionId);
+            CREATE UNIQUE INDEX IX_cent_exam_release_questions_ReleaseId_Position ON cent_exam_release_questions (ReleaseId, Position);
+            INSERT INTO cent_exam_release_questions
+            SELECT r.Id, upper(json_extract(q.value, '$.questionId')), q.key, json_extract(q.value, '$.questionRevisionId'),
+                json_extract(q.value, '$.groupRevisionId'), json_extract(q.value, '$.passageRevisionId')
+            FROM cent_exam_content_releases r, json_each(r.ManifestJson, '$.questions') q;
+            UPDATE cent_exam_content_releases SET ManifestJson = json_remove(ManifestJson, '$.questions', '$.examVersionId', '$.syllabusRevisionId');
+            ALTER TABLE cent_exam_content_releases RENAME COLUMN ManifestJson TO SelectionJson;
+            """);
+        await releaseUpgrade.CommitAsync();
+    }
     var documentColumns = await db.Database.SqlQueryRaw<string>("SELECT name AS Value FROM pragma_table_info('cent_documents')").ToListAsync();
     if (!documentColumns.Contains("OriginalFileHash"))
         await db.Database.ExecuteSqlRawAsync("ALTER TABLE cent_documents ADD COLUMN OriginalFileHash TEXT NULL");

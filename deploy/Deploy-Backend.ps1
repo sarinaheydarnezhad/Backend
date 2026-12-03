@@ -14,13 +14,29 @@ if (-not ($descriptor.disks | Where-Object { $_.name -eq 'backup-keys' -and $_.m
 
 # Keep this explicit flag even though liara.json also declares the disk.
 # Disk bindings are release-specific; omitting them on a later release detaches the disk.
-& liara.cmd deploy -a lerona-api --path $sourceStage --disks backup-keys:/data/backup-keys --no-app-logs --message 'Backend release with durable backup key storage'
-if ($LASTEXITCODE -ne 0) { throw 'Backend deployment failed. Inspect the release status before retrying.' }
+$liara = Get-Command liara.cmd -ErrorAction Stop
+$deploymentLog = "$sourceStage.deploy.log"
+$previousErrorAction = $ErrorActionPreference
+try {
+    # Windows PowerShell wraps redirected native stderr as ErrorRecords.
+    # Capture those messages and let the CLI exit code determine success.
+    $ErrorActionPreference = 'Continue'
+    & $liara.Source deploy -a lerona-api --path $sourceStage --disks backup-keys:/data/backup-keys --no-app-logs --message 'Backend release with durable backup key storage' --debug 2>&1 |
+        ForEach-Object { $_.ToString() } |
+        Tee-Object -FilePath $deploymentLog
+    $deployExitCode = $LASTEXITCODE
+}
+finally {
+    $ErrorActionPreference = $previousErrorAction
+}
+if ($deployExitCode -ne 0) {
+    throw "Liara deployment exited with code $deployExitCode. Review $deploymentLog and check the release status before retrying."
+}
 
 # Liara's remote shell can be briefly unavailable after a release becomes healthy.
 for ($attempt = 1; $attempt -le 6; $attempt++) {
     if ($attempt -gt 1) { Start-Sleep -Seconds 5 }
-    $mountOutput = & liara.cmd shell -a lerona-api -c 'mountpoint /data/backup-keys'
+    $mountOutput = & $liara.Source shell -a lerona-api -c 'mountpoint /data/backup-keys'
     $mountExitCode = $LASTEXITCODE
     $mountLines = @($mountOutput | ForEach-Object { $_.Trim() })
     if ($mountExitCode -eq 0 -and $mountLines -contains '/data/backup-keys is a mountpoint') {

@@ -40,11 +40,11 @@ public sealed class ExamApiTests
             catch (CentException e) { return Results.Json(new { code = e.Code, message = e.Message }, statusCode: e.Status); }
         });
         group.MapCentExams();
-        // Admin routes bind CentDbContext, but no test calls them or opens a database.
+        group.MapCentAdminConsole();
         await app.StartAsync(); return (app, app.GetTestClient());
     }
     [Fact]
-    public async Task Imported_draft_publication_preserves_payload_and_cannot_activate_without_content_approval()
+    public async Task Imported_draft_cannot_publish_without_content_approval()
     {
         using var connection = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=:memory:"); await connection.OpenAsync();
         using var db = new ReleaseTestContext(new DbContextOptionsBuilder<CentDbContext>().UseSqlite(connection).Options);
@@ -58,13 +58,88 @@ public sealed class ExamApiTests
         http.DefaultRequestHeaders.Authorization = new("Bearer", f.Owner.ToString());
         Assert.Equal(HttpStatusCode.Forbidden, (await http.PostAsJsonAsync(path + "/publish", new { })).StatusCode);
         http.DefaultRequestHeaders.Add("X-Fixture-Role", "ADMIN");
-        var published = await Json(await http.PostAsJsonAsync(path + "/publish", new { }));
-        Assert.Equal("PUBLISHED", published.GetProperty("status").GetString());
-        Assert.False(published.GetProperty("availableForNewStarts").GetBoolean());
+        Assert.Equal(HttpStatusCode.Conflict, (await http.PostAsJsonAsync(path + "/publish", new { })).StatusCode);
+        Assert.Equal("DRAFT", draft.Status);
         Assert.Equal(definition, draft.DefinitionJson);
         Assert.Equal(HttpStatusCode.Conflict, (await http.PostAsJsonAsync(path + "/activate", new { })).StatusCode);
         Assert.False(draft.AvailableForNewStarts);
-        Assert.All(await db.ExamContentReleases.ToArrayAsync(), r => { Assert.Null(r.ReviewedAt); Assert.Null(r.ReviewedBy); });
+        var release = await db.ExamContentReleases.Include(r => r.Questions).SingleAsync();
+        Assert.Null(release.ReviewedAt);
+        Assert.Null(release.ReviewedBy);
+        using var selection = JsonDocument.Parse(release.SelectionJson);
+        Assert.False(selection.RootElement.TryGetProperty("questions", out _));
+        var preview = await Json(await http.GetAsync($"/api/cent/v1/admin/assessments/{draft.Id}"));
+        Assert.NotEmpty(release.Questions);
+        Assert.Equal(release.Questions.OrderBy(q => q.Position).Select(q => q.QuestionId),
+            preview.GetProperty("pool").GetProperty("questions").EnumerateArray().Select(q => q.GetProperty("questionId").GetGuid()));
+    }
+
+    [Theory]
+    [InlineData("DRAFT")]
+    [InlineData("PUBLISHED")]
+    public async Task Publishing_opens_a_reviewed_version_for_new_attempts_in_one_step(string status)
+    {
+        await using var connection = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = new ReleaseTestContext(new DbContextOptionsBuilder<CentDbContext>().UseSqlite(connection).Options);
+        await db.Database.EnsureCreatedAsync();
+        var fixture = new ExamFixture();
+        var version = fixture.Store.Version;
+        var release = fixture.Store.Content;
+        const string versionId = "reviewed-publish-fixture";
+        version.Id = versionId;
+        version.DefinitionJson = CentExamJson.Write(fixture.Definition with { ExamVersionId = versionId });
+        release.ExamVersionId = versionId;
+        foreach (var group in fixture.Store.Questions.GroupBy(q => q.Subject)) {
+            var source = new CentSource { Id = Guid.NewGuid(), CourseCode = group.Key, ImportKey = "fixture-source-" + group.Key };
+            var chapter = new CentChapter { Id = Guid.NewGuid(), SourceId = source.Id, CourseCode = group.Key, ImportKey = "fixture-chapter-" + group.Key };
+            db.AddRange(new CentCourse { Code = group.Key }, source, chapter);
+            db.AddRange(group.Select(q => new CentTopic {
+                Id = q.TopicId!.Value, ChapterId = chapter.Id, CourseCode = group.Key, ImportKey = "fixture-topic-" + q.Id
+            }));
+        }
+        db.AddRange(fixture.Store.Questions);
+        version.Status = status;
+        version.AvailableForNewStarts = false;
+        release.ReviewedBy = fixture.Owner;
+        db.AddRange(version, release, new CentSyllabusRevision { Id = release.SyllabusRevisionId },
+            new CentUser { Id = fixture.Owner, Email = "publisher@example.invalid", NormalizedEmail = "PUBLISHER@EXAMPLE.INVALID", Role = "ADMIN" });
+        await db.SaveChangesAsync();
+        var (app, client) = await Host(fixture, db);
+        await using var host = app;
+        using var http = client;
+        http.DefaultRequestHeaders.Authorization = new("Bearer", fixture.Owner.ToString());
+        http.DefaultRequestHeaders.Add("X-Fixture-Role", "ADMIN");
+        var result = await Json(await http.PostAsJsonAsync($"/api/cent/v1/admin/exam-versions/{version.Id}/publish", new { }));
+        Assert.Equal("PUBLISHED", result.GetProperty("status").GetString());
+        Assert.True(result.GetProperty("availableForNewStarts").GetBoolean());
+        Assert.True(version.AvailableForNewStarts);
+        var question = fixture.Store.Questions[0];
+        var editPath = $"/api/cent/v1/admin/assessment-drafts/questions/{question.Id}";
+        var options = CentExamJson.Read<string[]>(question.OptionsJson);
+        var shared = await http.PutAsJsonAsync(editPath, new {
+            scope = "shared", text = "Corrected bank question", options, correctAnswer = 1,
+            explanation = "Shared explanation", examId = version.Id, revision = version.Revision
+        });
+        Assert.Equal(HttpStatusCode.OK, shared.StatusCode);
+        var preview = await Json(await http.GetAsync($"/api/cent/v1/admin/assessments/{version.Id}"));
+        var shown = preview.GetProperty("pool").GetProperty("questions")[0];
+        Assert.Equal(question.Id, shown.GetProperty("questionId").GetGuid());
+        Assert.Equal("Corrected bank question", shown.GetProperty("stem").GetString());
+        var copyId = Guid.NewGuid();
+        var copy = await http.PutAsJsonAsync(editPath, new {
+            scope = "copy", copyId, text = "Exam-only bank question", options, correctAnswer = 2,
+            explanation = "Exam-only explanation", examId = version.Id, revision = version.Revision
+        });
+        Assert.Equal(HttpStatusCode.OK, copy.StatusCode);
+        preview = await Json(await http.GetAsync($"/api/cent/v1/admin/assessments/{version.Id}"));
+        shown = preview.GetProperty("pool").GetProperty("questions")[0];
+        Assert.Equal(copyId, shown.GetProperty("questionId").GetGuid());
+        Assert.Equal("Exam-only bank question", shown.GetProperty("stem").GetString());
+        Assert.Equal("Corrected bank question", (await db.Questions.FindAsync(question.Id))!.Text);
+        http.DefaultRequestHeaders.Remove("X-Fixture-Role");
+        var start = new StartMockExam(Guid.NewGuid(), version.Id, version.ConfigurationRevision);
+        Assert.Equal(HttpStatusCode.Created, (await http.PostAsJsonAsync("/api/cent/v1/assessment/mock-attempts/", start)).StatusCode);
     }
     [Fact]
     public async Task Public_configuration_and_authenticated_start_match_contract_without_private_keys()

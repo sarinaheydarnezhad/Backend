@@ -233,6 +233,8 @@ public static class CentPracticeEndpoints
             }
             if (row.Subject != "" && (row.Subject != subject || row.Kind != input.Kind || row.TopicId != input.TopicId || row.Topic != topic))
                 CentAdminManagement.Block(await Exams.CentAdminExamDrafts.IsReferenced(id, db, ct), "درس، کاربرد یا مبحث سؤال در یک نسخه آزمون");
+            CentModule.Check(input.Options.Length == 5 || !await db.Set<Exams.CentExamReleaseQuestion>()
+                .AnyAsync(q => q.QuestionId == id, ct), "سؤال آزمون رسمی باید دقیقاً پنج گزینه داشته باشد.");
             ApplyQuestion(row, input with { Subject = subject!, Topic = topic });
             CentAdminEndpoints.Audit(db, p, "SAVE_QUESTION", id); await db.SaveChangesAsync(ct); return Results.Ok(new { row.Id });
         });

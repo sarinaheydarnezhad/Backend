@@ -88,7 +88,7 @@ public static class CentExamEndpoints
             await tx.CommitAsync(ct);
             return Results.NoContent();
         });
-        admin.MapPost("/", async (ExamDefinition input, ClaimsPrincipal p, CentDbContext db, CancellationToken ct) => {
+        admin.MapPost("/", async (ExamDefinition input, ClaimsPrincipal p, CentDbContext db, ICentMockAdmission admission, CancellationToken ct) => {
             input.Validate();
             RequireOfficialVersion(input.ExamVersionId);
             var blueprint = input.CycleStartDate == CentExamBlueprints.Historical.CycleStartDate ? CentExamBlueprints.Historical : CentExamBlueprints.Current;
@@ -98,29 +98,15 @@ public static class CentExamEndpoints
                 "Publish a new identity for each revision.", 409, "configuration_changed");
             if (input.SyllabusRevisionId is { } syllabus)
                 CentModule.Check(await db.SyllabusRevisions.AnyAsync(s => s.Id == syllabus, ct), "Unknown syllabus revision.");
-            if (input.ContentReleaseId is { } release)
-                CentModule.Check(await db.ExamContentReleases.AnyAsync(r => r.Id == release && r.ExamVersionId == input.ExamVersionId && r.SyllabusRevisionId == input.SyllabusRevisionId, ct), "Release does not match this definition.");
+            await ValidatePublication(input, p.UserId(), db, admission, ct);
             var row = new CentExamVersion { Id = input.ExamVersionId, ConfigurationRevision = input.ConfigurationRevision,
                 DefinitionJson = CentExamJson.Write(input), SyllabusRevisionId = input.SyllabusRevisionId,
-                ContentReleaseId = input.ContentReleaseId, Status = "PUBLISHED" };
+                ContentReleaseId = input.ContentReleaseId, Status = "PUBLISHED", AvailableForNewStarts = true };
             db.ExamVersions.Add(row); CentAdminEndpoints.Audit(db, p, "PUBLISH_EXAM_VERSION", Guid.Empty);
             await db.SaveChangesAsync(ct); return Results.Created($"/api/cent/v1/assessment/exam-versions/{row.Id}/configuration", new { row.Id, row.ConfigurationRevision });
         });
-        admin.MapPost("/{versionId}/publish", async (string versionId, ClaimsPrincipal p, CentDbContext db, CancellationToken ct) => {
-            RequireOfficialVersion(versionId);
-            var row = await db.ExamVersions.SingleOrDefaultAsync(v => v.Id == versionId, ct);
-            CentModule.Check(row is not null && row.Status == "DRAFT", "Only an imported draft can be published.", 409, "exam_unavailable");
-            var d = CentExamJson.Read<ExamDefinition>(row!.DefinitionJson); d.Validate();
-            CentModule.Check(row.Id == d.ExamVersionId && row.ConfigurationRevision == d.ConfigurationRevision &&
-                row.ContentReleaseId == d.ContentReleaseId && row.SyllabusRevisionId == d.SyllabusRevisionId,
-                "Draft metadata does not match its immutable definition.", 409, "exam_unavailable");
-            var release = await db.ExamContentReleases.AsNoTracking().SingleOrDefaultAsync(r => r.Id == d.ContentReleaseId, ct);
-            CentExamAssembly.Ready(release is not null && release.ExamVersionId == row.Id && release.SyllabusRevisionId == d.SyllabusRevisionId);
-            CentExamAssembly.Assemble(p.UserId(), Guid.NewGuid(), d, CentExamJson.Read<ExamContentManifest>(release!.ManifestJson), "publication-validation", DateTimeOffset.UnixEpoch);
-            row.Status = "PUBLISHED"; row.AvailableForNewStarts = false; row.Revision++;
-            CentAdminEndpoints.Audit(db, p, "PUBLISH_EXAM_VERSION", Guid.Empty);
-            await db.SaveChangesAsync(ct); return Results.Ok(new { row.Id, row.Status, row.AvailableForNewStarts });
-        });
+        admin.MapPost("/{versionId}/publish", PublishVersion);
+        admin.MapPost("/{versionId}/activate", PublishVersion); // Compatibility for older admin clients.
         admin.MapPost("/{versionId}/archive", async (string versionId, ClaimsPrincipal p, CentDbContext db, CancellationToken ct) => {
             RequireOfficialVersion(versionId);
             var row = await db.ExamVersions.SingleOrDefaultAsync(v => v.Id == versionId, ct);
@@ -129,21 +115,42 @@ public static class CentExamEndpoints
             CentAdminEndpoints.Audit(db, p, "ARCHIVE_EXAM_VERSION", Guid.Empty);
             await db.SaveChangesAsync(ct); return Results.Ok(new { row.Id, row.Status });
         });
-        admin.MapPost("/{versionId}/activate", async (string versionId, ClaimsPrincipal p, CentDbContext db, ICentMockAdmission admission, CancellationToken ct) => {
-            RequireOfficialVersion(versionId);
-            var row = await db.ExamVersions.SingleOrDefaultAsync(v => v.Id == versionId, ct);
-            CentModule.Check(row is not null && row.Status == "PUBLISHED", "Only a published definition can be activated.", 409, "exam_unavailable");
-            var d = CentExamJson.Read<ExamDefinition>(row!.DefinitionJson); d.Validate();
-            CentModule.Check(admission.IsConfigured && d.SubmissionPolicyId is not null && d.ContentReleaseId is not null && d.SyllabusRevisionId is not null,
-                "Approval and content gates must be resolved before activation.", 409, "exam_unavailable");
-            var release = await db.ExamContentReleases.AsNoTracking().SingleOrDefaultAsync(r => r.Id == d.ContentReleaseId, ct);
-            CentExamAssembly.Ready(release?.ReviewedAt is not null && release.ReviewedBy is not null && release.ExamVersionId == d.ExamVersionId && release.SyllabusRevisionId == d.SyllabusRevisionId);
-            // Full exact-quota/dependency validation, with no persisted or timed attempt.
-            CentExamAssembly.Assemble(p.UserId(), Guid.NewGuid(), d, CentExamJson.Read<ExamContentManifest>(release!.ManifestJson), "activation-validation", DateTimeOffset.UnixEpoch);
-            row.AvailableForNewStarts = true; row.Revision++;
-            CentAdminEndpoints.Audit(db, p, "ACTIVATE_EXAM_VERSION", Guid.Empty);
-            await db.SaveChangesAsync(ct); return Results.Ok(new { row.Id, row.AvailableForNewStarts });
-        });
+    }
+
+    private static async Task<IResult> PublishVersion(string versionId, ClaimsPrincipal actor, CentDbContext db,
+        ICentMockAdmission admission, CancellationToken ct)
+    {
+        RequireOfficialVersion(versionId);
+        var row = await db.ExamVersions.SingleOrDefaultAsync(v => v.Id == versionId, ct);
+        CentModule.Check(row is not null && row.Status is "DRAFT" or "PUBLISHED",
+            "Only a draft or published exam version can be opened.", 409, "exam_unavailable");
+        if (row!.Status == "PUBLISHED" && row.AvailableForNewStarts)
+            return Results.Ok(new { row.Id, row.Status, row.AvailableForNewStarts });
+        var definition = CentExamJson.Read<ExamDefinition>(row.DefinitionJson);
+        definition.Validate();
+        CentModule.Check(row.Id == definition.ExamVersionId && row.ConfigurationRevision == definition.ConfigurationRevision &&
+            row.ContentReleaseId == definition.ContentReleaseId && row.SyllabusRevisionId == definition.SyllabusRevisionId,
+            "Exam metadata does not match its definition.", 409, "exam_unavailable");
+        await ValidatePublication(definition, actor.UserId(), db, admission, ct);
+        row.Status = "PUBLISHED";
+        row.AvailableForNewStarts = true;
+        row.Revision++;
+        CentAdminEndpoints.Audit(db, actor, "PUBLISH_EXAM_VERSION", Guid.Empty);
+        await db.SaveChangesAsync(ct);
+        return Results.Ok(new { row.Id, row.Status, row.AvailableForNewStarts });
+    }
+
+    private static async Task ValidatePublication(ExamDefinition definition, Guid actor, CentDbContext db,
+        ICentMockAdmission admission, CancellationToken ct)
+    {
+        CentModule.Check(admission.IsConfigured && definition.SubmissionPolicyId is not null &&
+            definition.ContentReleaseId is not null && definition.SyllabusRevisionId is not null,
+            "Exam policies and content must be ready before publishing.", 409, "exam_unavailable");
+        var release = await db.ExamContentReleases.AsNoTracking().Include(r => r.Questions).SingleOrDefaultAsync(r => r.Id == definition.ContentReleaseId, ct);
+        CentExamAssembly.Ready(release?.ReviewedAt is not null && release.ReviewedBy is not null &&
+            release.ExamVersionId == definition.ExamVersionId && release.SyllabusRevisionId == definition.SyllabusRevisionId);
+        CentExamAssembly.Assemble(actor, Guid.NewGuid(), definition, await CentExamReleaseContent.Resolve(release!, (ids, token) => CentAdminExamDrafts.LoadBank(db, ids, token), ct),
+            "publication-validation", DateTimeOffset.UnixEpoch);
     }
 
     private static async Task<Guid?> SignedInOwner(HttpContext http)

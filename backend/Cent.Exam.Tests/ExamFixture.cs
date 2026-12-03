@@ -57,6 +57,7 @@ public sealed class MemoryExamStore : ICentExamStore
     public Dictionary<Guid, CentExamRun> Runs { get; } = [];
     public CentExamVersion Version { get; }
     public CentExamContentRelease Content { get; }
+    public CentQuestion[] Questions { get; }
     public bool FailNextCommit { get; set; }
     public MemoryExamStore(ExamClock clock, ExamDefinition d, ExamContentManifest m)
     {
@@ -64,11 +65,19 @@ public sealed class MemoryExamStore : ICentExamStore
         Version = new() { Id = d.ExamVersionId, ConfigurationRevision = d.ConfigurationRevision,
             DefinitionJson = CentExamJson.Write(d), Status = "PUBLISHED", AvailableForNewStarts = true,
             SyllabusRevisionId = d.SyllabusRevisionId, ContentReleaseId = d.ContentReleaseId };
-        Content = new() { Id = d.ContentReleaseId!, ExamVersionId = d.ExamVersionId, SyllabusRevisionId = d.SyllabusRevisionId!,
-            ManifestJson = CentExamJson.Write(m), ReviewedAt = clock.Now, ReviewedBy = Guid.NewGuid() };
+        Content = CentExamReleaseContent.Create(d.ContentReleaseId!, m);
+        Content.ReviewedAt = clock.Now;
+        Content.ReviewedBy = Guid.NewGuid();
+        Questions = m.Questions.Select(q => new CentQuestion {
+            Id = q.QuestionId, Subject = q.SubjectId, TopicId = q.TopicId, Difficulty = q.Difficulty,
+            Text = q.Stem, OptionsJson = CentExamJson.Write(q.Options.Select(o => o.Text).ToArray()),
+            CorrectAnswer = Array.FindIndex(q.Options, o => o.Id == q.CorrectOptionId), Explanation = q.Explanation, FigureSvg = q.Media
+        }).ToArray();
     }
     public Task<CentExamVersion[]> Versions(CancellationToken ct) => Task.FromResult(new[] { Version });
     public Task<CentExamContentRelease?> Release(string id, CancellationToken ct) => Task.FromResult<CentExamContentRelease?>(id == Content.Id ? Content : null);
+    public Task<CentQuestion[]> BankQuestions(Guid[] ids, CancellationToken ct) =>
+        Task.FromResult(Questions.Where(q => ids.Contains(q.Id)).ToArray());
     public async Task<T> Start<T>(Guid owner, Guid requestId, Func<CentExamRun?, DateTimeOffset, Task<(CentExamRun Run, T Value)>> operation, CancellationToken ct)
     {
         await gate.WaitAsync(ct);

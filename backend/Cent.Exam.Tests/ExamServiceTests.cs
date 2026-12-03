@@ -9,6 +9,23 @@ namespace Cent.Exam.Tests;
 public sealed class ExamServiceTests
 {
     [Fact]
+    public async Task Shared_bank_edits_apply_to_new_attempts_and_keep_issued_content()
+    {
+        var f = new ExamFixture();
+        var previousId = await f.Start();
+        var bankQuestion = f.Store.Questions[0];
+        var previous = f.Store.Runs[previousId].Questions.Single(q => q.QuestionId == bankQuestion.Id);
+        var original = CentExamJson.Read<AssignedExamQuestion>(previous.SnapshotJson).Question.Stem;
+
+        bankQuestion.Text = "Updated directly in the bank";
+        var nextId = await f.Start();
+        var next = f.Store.Runs[nextId].Questions.Single(q => q.QuestionId == bankQuestion.Id);
+
+        Assert.Equal(bankQuestion.Text, CentExamJson.Read<AssignedExamQuestion>(next.SnapshotJson).Question.Stem);
+        Assert.Equal(original, CentExamJson.Read<AssignedExamQuestion>(previous.SnapshotJson).Question.Stem);
+    }
+
+    [Fact]
     public async Task Start_retry_retains_snapshot_after_definition_archival_and_configuration_change()
     {
         var f = new ExamFixture(); var request = Guid.NewGuid(); var id = await f.Start(request);
@@ -84,7 +101,7 @@ public sealed class ExamServiceTests
         var f = new ExamFixture(); f.Admission.IsConfigured = false;
         Assert.Equal("exam_unavailable", (await Assert.ThrowsAsync<CentException>(() => f.Start())).Code); Assert.Empty(f.Store.Runs);
         f.Admission.IsConfigured = true;
-        f.Store.Content.ManifestJson = CentExamJson.Write(f.Manifest with { Passages = [] });
+        f.Store.Content.SelectionJson = CentExamReleaseContent.Create(f.Store.Content.Id, f.Manifest with { Passages = [] }).SelectionJson;
         Assert.Equal("exam_not_ready", (await Assert.ThrowsAsync<CentException>(() => f.Start())).Code); Assert.Empty(f.Store.Runs);
     }
     [Fact]
@@ -113,7 +130,7 @@ public sealed class ExamServiceTests
                 f.Store.Runs[id].Mock.Revision, ConfirmForfeitRemainingTime: true), default);
         }
         var saved = f.Store.Runs[id].Mock.ResultJson;
-        f.Store.Content.ManifestJson = "{}"; f.Store.Version.Status = "ARCHIVED";
+        f.Store.Content.SelectionJson = "{}"; f.Store.Version.Status = "ARCHIVED";
         var result = JsonSerializer.SerializeToElement(await f.Service.Result(f.Owner, id, default), CentExamJson.Options);
         Assert.Equal("37.50", result.GetProperty("rawScore").GetString()); Assert.Equal(150, result.GetProperty("rawQuarterPoints").GetInt32());
         Assert.Equal("74.55", result.GetProperty("accuracy").GetProperty("displayPercent").GetString());

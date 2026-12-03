@@ -129,7 +129,7 @@ public sealed class CentExamService(ICentExamStore store, ICentMockAdmission adm
             var policyId = await admission.AuthorizeStart(owner, d, ct);
             var release = await store.Release(d.ContentReleaseId!, ct);
             var run = CentExamAssembly.Assemble(owner, input.RequestId, d,
-                CentExamJson.Read<ExamContentManifest>(release!.ManifestJson), policyId, now);
+                await CentExamReleaseContent.Resolve(release!, store.BankQuestions, ct), policyId, now);
             return (run, new StartedMockExam(true, State(run, now)));
         }, ct);
     }

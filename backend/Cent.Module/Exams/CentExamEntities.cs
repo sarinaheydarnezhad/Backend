@@ -26,9 +26,19 @@ public sealed class CentExamContentRelease
     public string Id { get; set; } = "";
     public string ExamVersionId { get; set; } = "";
     public string SyllabusRevisionId { get; set; } = "";
-    public string ManifestJson { get; set; } = "";
+    public string SelectionJson { get; set; } = "";
+    public List<CentExamReleaseQuestion> Questions { get; set; } = [];
     public DateTimeOffset? ReviewedAt { get; set; }
     public Guid? ReviewedBy { get; set; }
+}
+public sealed class CentExamReleaseQuestion
+{
+    public string ReleaseId { get; set; } = "";
+    public Guid QuestionId { get; set; }
+    public int Position { get; set; }
+    public string RevisionId { get; set; } = "";
+    public string? GroupRevisionId { get; set; }
+    public string? PassageRevisionId { get; set; }
 }
 public sealed class CentMockAttempt
 {
@@ -81,6 +91,13 @@ public static class CentExamModel
             e.Property(x => x.SyllabusRevisionId).HasMaxLength(100);
             e.HasOne<CentSyllabusRevision>().WithMany().HasForeignKey(x => x.SyllabusRevisionId).OnDelete(DeleteBehavior.NoAction);
             e.HasOne<CentUser>().WithMany().HasForeignKey(x => x.ReviewedBy).OnDelete(DeleteBehavior.NoAction);
+        });
+        b.Entity<CentExamReleaseQuestion>(e => {
+            e.ToTable("cent_exam_release_questions");
+            e.HasKey(x => new { x.ReleaseId, x.QuestionId });
+            e.HasIndex(x => new { x.ReleaseId, x.Position }).IsUnique();
+            e.HasOne<CentExamContentRelease>().WithMany(x => x.Questions).HasForeignKey(x => x.ReleaseId);
+            e.HasOne<CentQuestion>().WithMany().HasForeignKey(x => x.QuestionId).OnDelete(DeleteBehavior.NoAction);
         });
         b.Entity<CentExamVersion>(e => {
             e.ToTable("cent_exam_versions"); e.HasKey(x => x.Id);

@@ -83,11 +83,20 @@ internal static class CentAdminExamDrafts
         var options = input.Options.Select(option => option.Trim()).ToArray();
         var optionsJson = CentExamJson.Write(options);
         await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct);
-        var exam = input.ExamId is null ? null : await Find(input.ExamId, db, ct);
+        var exam = input.ExamId is null ? null : IsCustom(input.ExamId)
+            ? await Find(input.ExamId, db, ct)
+            : await db.ExamVersions.SingleOrDefaultAsync(v => v.Id == input.ExamId, ct) ?? throw Conflict();
+        var officialReleaseId = exam is not null && !IsCustom(exam.Id) ? exam.ContentReleaseId ?? throw Conflict() : null;
         if (exam is not null && (exam.Status is not ("DRAFT" or "PUBLISHED") || !copy && exam.Revision != input.Revision)) throw Conflict();
         var source = await db.Questions.SingleOrDefaultAsync(q => q.Id == id, ct)
             ?? throw new CentException(404, "not_found", "سؤال در بانک پیدا نشد.");
-        CentModule.Check(ValidKind(source.Kind), "کاربرد این سؤال با آزمون قابل ویرایش سازگار نیست.", 409);
+        var releaseQuestions = db.Set<CentExamReleaseQuestion>();
+        var isOfficialQuestion = await releaseQuestions.AnyAsync(q => q.QuestionId == id, ct);
+        if (officialReleaseId is not null && !await releaseQuestions.AnyAsync(q => q.ReleaseId == officialReleaseId &&
+                (q.QuestionId == id || copy && q.QuestionId == input.CopyId), ct)) throw Conflict();
+        CentModule.Check((officialReleaseId is null && (copy || !isOfficialQuestion)) || options.Length == 5,
+            "سؤال آزمون رسمی باید دقیقاً پنج گزینه داشته باشد.");
+        CentModule.Check(ValidKind(source.Kind) || officialReleaseId is not null, "کاربرد این سؤال با آزمون قابل ویرایش سازگار نیست.", 409);
         var row = source;
         var revision = exam?.Revision;
         if (copy) {
@@ -98,7 +107,9 @@ internal static class CentAdminExamDrafts
                     existing.TopicId == source.TopicId && existing.Kind == source.Kind && existing.Text == text &&
                     existing.OptionsJson == optionsJson && existing.CorrectAnswer == input.CorrectAnswer && existing.Explanation == input.Explanation,
                     "شناسه نسخه سؤال قبلاً استفاده شده است.", 409);
-                if (exam is not null && exam.Revision != input.Revision &&
+                if (officialReleaseId is not null) {
+                    if (!await releaseQuestions.AnyAsync(q => q.ReleaseId == officialReleaseId && q.QuestionId == newId, ct)) throw Conflict();
+                } else if (exam is not null && exam.Revision != input.Revision &&
                     References(CentExamJson.Read<Draft>(exam.DefinitionJson))?.Contains(newId) != true) throw Conflict();
                 await tx.CommitAsync(ct);
                 return Results.Ok(new { existing.Id, revision = exam?.Revision });
@@ -107,7 +118,7 @@ internal static class CentAdminExamDrafts
             row = new CentQuestion { Id = newId, Subject = source.Subject, Topic = source.Topic, TopicId = source.TopicId,
                 Difficulty = source.Difficulty, Kind = source.Kind, FigureSvg = source.FigureSvg, Active = false };
             db.Questions.Add(row);
-            if (exam is not null) {
+            if (exam is not null && officialReleaseId is null) {
                 var draft = CentExamJson.Read<Draft>(exam.DefinitionJson);
                 var ids = References(draft);
                 if (ids?.Contains(id) != true) throw Conflict();
@@ -126,6 +137,15 @@ internal static class CentAdminExamDrafts
         row.Text = text; row.OptionsJson = optionsJson; row.CorrectAnswer = input.CorrectAnswer; row.Explanation = input.Explanation;
         CentAdminEndpoints.Audit(db, actor, copy ? "COPY_EXAM_QUESTION" : "UPDATE_SHARED_EXAM_QUESTION", row.Id);
         await db.SaveChangesAsync(ct);
+        if (copy && officialReleaseId is not null) {
+            var changed = await releaseQuestions.Where(q => q.ReleaseId == officialReleaseId && q.QuestionId == id)
+                .ExecuteUpdateAsync(set => set.SetProperty(q => q.QuestionId, row.Id), ct);
+            if (changed != 1) throw Conflict();
+            changed = await db.ExamVersions.Where(v => v.Id == exam!.Id && v.Revision == exam.Revision)
+                .ExecuteUpdateAsync(set => set.SetProperty(v => v.Revision, v => v.Revision + 1), ct);
+            if (changed != 1) throw Conflict();
+            revision++;
+        }
         await tx.CommitAsync(ct);
         return Results.Ok(new { row.Id, revision });
     }
@@ -152,6 +172,7 @@ internal static class CentAdminExamDrafts
 
     internal static async Task<bool> IsReferenced(Guid id, CentDbContext db, CancellationToken ct)
     {
+        if (await db.Set<CentExamReleaseQuestion>().AnyAsync(q => q.QuestionId == id, ct)) return true;
         var idText = id.ToString();
         var definitions = await db.ExamVersions.Where(v => v.Id.StartsWith(IdPrefix) && v.DefinitionJson.Contains(idText))
             .Select(v => v.DefinitionJson).ToArrayAsync(ct);

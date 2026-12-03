@@ -10,7 +10,7 @@ public static class CentExamIntegrity
         tracker.DetectChanges();
         var mockIds = tracker.Entries<CentMockAttempt>().Select(e => e.Entity.AttemptId).ToHashSet();
         foreach (var entry in tracker.Entries().Where(e => e.State is EntityState.Modified or EntityState.Deleted)) {
-            if (entry.Entity is CentSyllabusRevision or CentExamContentRelease or CentExamCommandReceipt or
+            if (entry.Entity is CentSyllabusRevision or CentExamContentRelease or CentExamReleaseQuestion or CentExamCommandReceipt or
                 Curriculum.CentCurriculumRevision or Curriculum.CentPracticeContent)
                 throw new InvalidOperationException("Published exam evidence and receipts are immutable; create another revision.");
             if (entry.Entity is CentExamVersion && entry.OriginalValues.GetValue<string>(nameof(CentExamVersion.Status)) != "DRAFT") {

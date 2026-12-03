@@ -185,10 +185,11 @@ public static class CentAdminConsole
             var draft = Exams.CentAdminExamDrafts.IsCustom(id) ? Exams.CentExamJson.Read<Exams.CentAdminExamDrafts.Draft>(version!.DefinitionJson) : null;
             if (draft is not null) draft = await Exams.CentAdminExamDrafts.Resolve(draft, (ids, token) => Exams.CentAdminExamDrafts.LoadBank(db, ids, token), ct);
             var definition = draft is null ? Exams.CentExamJson.Read<Exams.ExamDefinition>(version!.DefinitionJson) : null;
-            var manifestJson = definition?.ContentReleaseId is { } releaseId
-                ? await db.ExamContentReleases.AsNoTracking().Where(r => r.Id == releaseId && r.ExamVersionId == id)
-                    .Select(r => r.ManifestJson).SingleOrDefaultAsync(ct) : null;
-            var pool = manifestJson is null ? null : Exams.CentExamJson.Read<Exams.ExamContentManifest>(manifestJson);
+            var release = definition?.ContentReleaseId is { } releaseId
+                ? await db.ExamContentReleases.AsNoTracking().Include(r => r.Questions)
+                    .SingleOrDefaultAsync(r => r.Id == releaseId && r.ExamVersionId == id, ct) : null;
+            var pool = release is null ? null : await Exams.CentExamReleaseContent.Resolve(release,
+                (ids, token) => Exams.CentAdminExamDrafts.LoadBank(db, ids, token), ct);
             var attempts = await db.MockAttempts.CountAsync(x => x.ExamVersionId == id, ct);
             return Results.Ok(new { version, draft, pool, attempts });
         }).RequireAuthorization("CentAdmin:exams");
