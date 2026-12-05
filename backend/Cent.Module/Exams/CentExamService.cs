@@ -52,8 +52,10 @@ public sealed class CentExamService(ICentExamStore store, ICentMockAdmission adm
                 if (hasSubscription != true) continue;
             }
             var reason = await Unavailable(v, d, ct);
+            var price = draft is null ? ((long Price, long? Discount)?)null : CentAdminExamDrafts.StorePrice(v, draft);
             versions.Add(new { examVersionId = v.Id, label = d.Label, d.TotalQuestions, d.TotalDurationSeconds,
-                kind = draft?.Template?.Kind, priceRial = draft?.PriceRial, discountPriceRial = draft?.DiscountPriceRial, subscriptionOnly = draft?.SubscriptionOnly,
+                kind = draft?.Template?.Kind, priceRial = price?.Price, discountPriceRial = price?.Discount, subscriptionOnly = draft?.SubscriptionOnly,
+                packageOnly = v.PackageOnly,
                 status = v.Status, availableForNewStarts = reason is null, availabilityReason = reason });
         }
         return new { contractVersion = 1, versions };
@@ -64,10 +66,12 @@ public sealed class CentExamService(ICentExamStore store, ICentMockAdmission adm
         if (draft?.SubscriptionOnly == true)
             CentModule.Check(owner is { } user && await store.HasSubscription(user, ct), "این آزمون در دسترس نیست.", 404, "exam_unavailable");
         var reason = await Unavailable(v, d, ct);
+        var price = draft is null ? ((long Price, long? Discount)?)null : CentAdminExamDrafts.StorePrice(v, draft);
         return new { contractVersion = 1, examVersionId = v.Id, v.ConfigurationRevision, d.Label,
             administrationCycle = new { startDate = d.CycleStartDate, endDateInclusive = d.CycleEndDateInclusive },
             academicYear = (string?)null, d.Sections, d.TotalQuestions, d.TotalDurationSeconds,
-            kind = draft?.Template?.Kind, priceRial = draft?.PriceRial, discountPriceRial = draft?.DiscountPriceRial, subscriptionOnly = draft?.SubscriptionOnly,
+            kind = draft?.Template?.Kind, priceRial = price?.Price, discountPriceRial = price?.Discount, subscriptionOnly = draft?.SubscriptionOnly,
+            packageOnly = v.PackageOnly,
             optionCount = draft is null ? (int?)ExamDefinition.OptionCount : null,
             scoring = new { policyId = d.Scoring.PolicyId, correct = CentExamScoring.Points(d.Scoring.CorrectQuarterPoints),
                 incorrect = CentExamScoring.Points(d.Scoring.IncorrectQuarterPoints), unanswered = CentExamScoring.Points(d.Scoring.UnansweredQuarterPoints) },
@@ -120,7 +124,8 @@ public sealed class CentExamService(ICentExamStore store, ICentMockAdmission adm
             if (draft is not null) {
                 if (draft.SubscriptionOnly) CentModule.Check(await store.HasSubscription(owner, ct),
                     "برای شروع این آزمون اشتراک فعال لازم است.", 403, "exam_access_required");
-                if (draft.PriceRial > 0) await store.AuthorizePaidStart(owner, row.Id, input.RequestId, ct);
+                if (CentAdminExamDrafts.StorePrice(row, draft).Price > 0 || row.PackageOnly)
+                    await store.AuthorizePaidStart(owner, row.Id, input.RequestId, ct);
                 var resolved = await CentAdminExamDrafts.Resolve(draft, store.BankQuestions, ct);
                 var bankRun = CentExamAssembly.Assemble(owner, input.RequestId, d, CentAdminExamDrafts.Manifest(d, resolved),
                     CentAdminExamDrafts.BankPolicy, now, bankExam: true);

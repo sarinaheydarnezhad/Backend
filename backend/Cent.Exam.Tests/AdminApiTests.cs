@@ -399,6 +399,58 @@ public sealed class AdminApiTests
     }
 
     [Fact]
+    public async Task Finance_can_change_simulator_price_and_select_it_for_a_package()
+    {
+        await using var f = await Host.Create(examsEnabled: true);
+        const string root = "/api/cent/v1";
+        const string admin = root + "/admin/simulator-products";
+        var productId = Guid.NewGuid();
+        var id = "custom-" + productId.ToString("N");
+        var definition = new {
+            label = "Priced Simulator", durationMinutes = 10, questionIds = Array.Empty<Guid>(),
+            template = new { kind = "simulator", revision = 1, sections = new[] { new { subjectId = "math", questionCount = 1, durationMinutes = 10 } } }
+        };
+        await f.WithDb(async db => {
+            var course = new CentTraining { Title = "Math course", Published = true };
+            db.AddRange(course, new CentCourse { Code = "math", Title = "Math", TrainingId = course.Id },
+                new CentExamVersion { Id = id, ConfigurationRevision = id, Status = "PUBLISHED", AvailableForNewStarts = true,
+                    Revision = 1, DefinitionJson = CentExamJson.Write(definition) });
+            await db.SaveChangesAsync();
+            await CentSubjectCatalog.PrepareOffers(db);
+        });
+        var price = new { revision = 1, priceRial = 100_000, discountPriceRial = (int?)80_000, packageOnly = false };
+        f.As("ExamManager");
+        Assert.Equal(HttpStatusCode.Forbidden, (await f.Client.PutAsJsonAsync($"{admin}/{id}/pricing", price)).StatusCode);
+        f.As("FinanceManager");
+        var offer = Assert.Single((await Json(await f.Client.GetAsync(admin))).EnumerateArray());
+        Assert.Equal(id, offer.GetProperty("id").GetString());
+        (await f.Client.PutAsJsonAsync($"{admin}/{id}/pricing", price)).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Conflict, (await f.Client.PutAsJsonAsync($"{admin}/{id}/pricing", price)).StatusCode);
+        await f.WithDb(async db => {
+            var product = await db.Products.SingleAsync(p => p.Id == productId);
+            Assert.True(product.Active);
+            Assert.Equal(80_000, product.PriceRial);
+        });
+        var packageId = Guid.NewGuid();
+        (await f.Client.PutAsJsonAsync($"{root}/admin/store-packages/{packageId}", new {
+            title = "Math and simulator", subjectIds = new[] { "math" }, examVersionIds = new[] { id }, active = true,
+            plans = new[] { new { months = 1, priceRial = 150_000 } }
+        })).EnsureSuccessStatusCode();
+        (await f.Client.PutAsJsonAsync($"{admin}/{id}/pricing", price with {
+            revision = 2, priceRial = 0, discountPriceRial = null, packageOnly = true
+        })).EnsureSuccessStatusCode();
+        await f.WithDb(async db => {
+            Assert.False((await db.Products.SingleAsync(p => p.Id == productId)).Active);
+            Assert.Equal(CentExamJson.Write(definition), (await db.ExamVersions.SingleAsync(v => v.Id == id)).DefinitionJson);
+        });
+        var configuration = await Json(await f.Client.GetAsync($"{root}/assessment/exam-versions/{id}/configuration"));
+        Assert.True(configuration.GetProperty("packageOnly").GetBoolean());
+        var catalog = await Json(await f.Client.GetAsync($"{root}/catalog"));
+        var package = Assert.Single(catalog.GetProperty("packages").EnumerateArray());
+        Assert.Equal("Priced Simulator", Assert.Single(package.GetProperty("examTitles").EnumerateArray()).GetString());
+    }
+
+    [Fact]
     public async Task Courses_list_their_own_lessons_and_pdf_replacement_preserves_the_published_resource()
     {
         await using var f = await Host.Create();

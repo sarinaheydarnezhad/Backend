@@ -61,6 +61,14 @@ public sealed class CentRecommendedBundle
     public string Evidence { get; set; } = "";
     public bool Active { get; set; }
     public string? PlansJson { get; set; }
+    public string? ExamVersionIdsJson { get; set; }
+}
+public sealed class CentPackageExamAttempt
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid OrderId { get; set; }
+    public string ExamVersionId { get; set; } = "";
+    public DateTime? ExpiresAtUtc { get; set; }
 }
 public static class CentSubjectCommerceModel
 {
@@ -102,6 +110,13 @@ public static class CentSubjectCommerceModel
         });
         b.Entity<CentRecommendedBundle>(e => {
             e.ToTable("cent_recommended_bundles"); e.HasKey(x => x.Id); e.Property(x => x.Id).HasMaxLength(100); e.Property(x => x.Title).HasMaxLength(256);
+        });
+        b.Entity<CentPackageExamAttempt>(e => {
+            e.ToTable("cent_package_exam_attempts"); e.HasKey(x => x.Id);
+            e.Property(x => x.ExamVersionId).HasMaxLength(100);
+            e.HasIndex(x => new { x.OrderId, x.ExamVersionId }).IsUnique();
+            e.HasOne<CentOrder>().WithMany().HasForeignKey(x => x.OrderId).OnDelete(DeleteBehavior.NoAction);
+            e.HasOne<Exams.CentExamVersion>().WithMany().HasForeignKey(x => x.ExamVersionId).OnDelete(DeleteBehavior.NoAction);
         });
     }
 }

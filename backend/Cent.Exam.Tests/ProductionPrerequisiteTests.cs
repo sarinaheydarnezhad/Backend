@@ -15,8 +15,8 @@ public sealed class ProductionPrerequisiteTests
             "Server=offline.invalid;Database=NeverConnect;Integrated Security=true;TrustServerCertificate=true",
             sql => sql.MigrationsHistoryTable("cent_migrations_history")).Options);
         var migrations = db.Database.GetMigrations().ToArray();
-        Assert.Equal(18, migrations.Length);
-        Assert.Equal("20261203120000_UseBankReferencesForOfficialExams", migrations[^1]);
+        Assert.Equal(19, migrations.Length);
+        Assert.Equal("20261205140100_SimulatorPackageAttempts", migrations[^1]);
         Assert.False(db.GetService<IMigrator>().HasPendingModelChanges());
         var script = db.GetService<IMigrator>().GenerateScript(options: MigrationsSqlGenerationOptions.Idempotent);
         foreach (Match table in Regex.Matches(script, @"(?:CREATE TABLE|ALTER TABLE|INSERT INTO|UPDATE|DELETE FROM|DROP TABLE) (?:\[dbo\]\.)?\[([^\]]+)\]"))
@@ -39,6 +39,9 @@ public sealed class ProductionPrerequisiteTests
         Assert.True(restore >= 0 && restore < rollback.IndexOf("DROP COLUMN [Phone]", StringComparison.Ordinal));
         Assert.Contains("[cent_admin_settings]", script);
         Assert.Contains("ALTER TABLE [cent_subject_offers] ADD [PlansJson]", script);
+        Assert.Contains("ALTER TABLE [cent_recommended_bundles] ADD [ExamVersionIdsJson]", script);
+        Assert.Contains("ALTER TABLE [cent_exam_versions] ADD [StorePriceRial]", script);
+        Assert.Contains("CREATE TABLE [cent_package_exam_attempts]", script);
         Assert.Contains("ALTER TABLE [cent_subject_access] ALTER COLUMN [ExpiresAt] datetimeoffset NULL", script);
         Assert.Contains("'SUBJECT'", script);
         Assert.Contains("''EXAM_ATTEMPT''", script);

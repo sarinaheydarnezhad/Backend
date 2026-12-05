@@ -40,12 +40,25 @@ public sealed class CentExamStore(CentDbContext db, TimeProvider clock) : ICentE
 
     internal async Task<object> PaidAccess(Guid owner, string versionId, CancellationToken ct)
     {
-        var product = await FindPaidProduct(db, versionId, ct);
+        CentModule.Check(CentAdminExamDrafts.HasProductId(versionId) && await db.ExamVersions.AnyAsync(v => v.Id == versionId &&
+            (v.Status == "PUBLISHED" || v.Status == "ARCHIVED"), ct), "آزمون قابل خرید پیدا نشد.", 404);
+        var productId = CentAdminExamDrafts.ProductId(versionId);
         var activeAttemptId = await ActivePaidAttempt(db, owner, versionId, ct);
-        var orderId = await UnspentOrders(db, owner, product.Id).Where(o => o.Status == "PAID")
+        var packageAttemptId = await PackageAttempts(owner, versionId, clock.GetUtcNow().UtcDateTime).OrderBy(e => e.ExpiresAtUtc == null)
+            .ThenBy(e => e.ExpiresAtUtc).ThenBy(e => e.Id).Select(e => (Guid?)e.Id).FirstOrDefaultAsync(ct);
+        var orderId = await UnspentOrders(db, owner, productId).Where(o => o.Status == "PAID")
             .OrderBy(o => o.CreatedAt).Select(o => (Guid?)o.Id).FirstOrDefaultAsync(ct);
-        return new { activeAttemptId, orderId };
+        var canPurchase = await db.Products.AnyAsync(p => p.Id == productId && p.Kind == CentAdminExamDrafts.PaidKind && p.Active, ct);
+        return new { activeAttemptId, orderId, packageAttemptId, canPurchase };
     }
+
+    private IQueryable<CentPackageExamAttempt> PackageAttempts(Guid owner, string versionId, DateTime nowUtc) =>
+        from entry in db.Set<CentPackageExamAttempt>() join order in db.Orders on entry.OrderId equals order.Id
+        join grant in db.Entitlements on order.Id equals grant.OrderId
+        where entry.ExamVersionId == versionId && order.UserId == owner && order.Kind == "SUBJECT_ORDER" && order.Status == "PAID"
+            && grant.RevokedAt == null && (entry.ExpiresAtUtc == null || entry.ExpiresAtUtc > nowUtc)
+            && !db.Attempts.Any(a => a.UserId == owner && a.RequestId == entry.Id)
+        select entry;
 
     internal static async Task<CentProduct> FindPaidProduct(CentDbContext db, string versionId, CancellationToken ct)
     {
@@ -63,8 +76,9 @@ public sealed class CentExamStore(CentDbContext db, TimeProvider clock) : ICentE
     public async Task AuthorizePaidStart(Guid owner, string versionId, Guid orderId, CancellationToken ct)
     {
         var productId = CentAdminExamDrafts.ProductId(versionId);
-        CentModule.Check(await UnspentOrders(db, owner, productId).AnyAsync(o => o.Id == orderId && o.Status == "PAID", ct),
-            "برای این تلاش باید هزینه آزمون را پرداخت کنید.", 403, "exam_payment_required");
+        CentModule.Check(await PackageAttempts(owner, versionId, clock.GetUtcNow().UtcDateTime).AnyAsync(e => e.Id == orderId, ct) ||
+            await UnspentOrders(db, owner, productId).AnyAsync(o => o.Id == orderId && o.Status == "PAID", ct),
+            "برای این تلاش باید آزمون یا بستهٔ شامل آن را خریداری کنید.", 403, "exam_payment_required");
         CentModule.Check(await ActivePaidAttempt(db, owner, versionId, ct) is null,
             "ابتدا تلاش فعلی را ادامه دهید.", 409, "exam_attempt_active");
     }
@@ -111,11 +125,16 @@ public sealed class CentExamStore(CentDbContext db, TimeProvider clock) : ICentE
         db.ChangeTracker.DetectChanges();
         // Close the prior ACTIVE row before setting its successor ACTIVE. This avoids
         // relying on EF update ordering for the filtered single-active-section index.
-        var activations = db.ChangeTracker.Entries<CentAttemptSection>().Where(e => e.State == EntityState.Modified &&
-            e.Entity.State == "ACTIVE" && e.OriginalValues.GetValue<string>(nameof(CentAttemptSection.State)) != "ACTIVE").ToArray();
-        foreach (var e in activations) e.State = EntityState.Unchanged;
+        var activations = db.ChangeTracker.Entries<CentAttemptSection>()
+            .Where(e => e.State == EntityState.Modified && e.Entity.State == "ACTIVE" &&
+                e.OriginalValues.GetValue<string>(nameof(CentAttemptSection.State)) != "ACTIVE")
+            .Select(e => (Entry: e, Activation: e.CurrentValues.Clone())).ToArray();
+        foreach (var (entry, _) in activations) entry.State = EntityState.Unchanged;
         await db.SaveChangesAsync(ct);
-        foreach (var e in activations) e.State = EntityState.Modified;
+        if (activations.Length == 0) return;
+        // Setting Unchanged discards the edited values. Restore the activation
+        // timestamp and deadline before saving the successor in the same transaction.
+        foreach (var (entry, activation) in activations) entry.CurrentValues.SetValues(activation);
         await db.SaveChangesAsync(ct);
     }
     private void AddReceipts(CentExamRun run)

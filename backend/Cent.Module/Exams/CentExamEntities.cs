@@ -12,6 +12,9 @@ public sealed class CentExamVersion
     public string? SyllabusRevisionId { get; set; }
     public string? ContentReleaseId { get; set; }
     public int Revision { get; set; } = 1;
+    public long? StorePriceRial { get; set; }
+    public long? StoreDiscountPriceRial { get; set; }
+    public bool PackageOnly { get; set; }
 }
 public sealed class CentSyllabusRevision
 {

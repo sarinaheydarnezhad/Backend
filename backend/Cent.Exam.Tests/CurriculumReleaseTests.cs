@@ -230,6 +230,44 @@ public sealed class CurriculumReleaseTests
         await Assert.ThrowsAsync<CentException>(() => practice.Result(Guid.NewGuid(), id, default));
     }
     [Fact]
+    public async Task Diagnostic_uses_only_selected_topics_and_retries_the_same_topic_set()
+    {
+        using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        using var db = new ReleaseTestContext(new DbContextOptionsBuilder<CentDbContext>().UseSqlite(connection).Options);
+        await db.Database.EnsureCreatedAsync();
+        var user = new CentUser { Email = "placement@example.invalid", NormalizedEmail = "PLACEMENT@EXAMPLE.INVALID" };
+        db.Users.Add(user);
+        var topics = new List<CentTopic>();
+        foreach (var course in new[] { "math", "physics" }) {
+            var source = new CentSource { Id = Guid.NewGuid(), CourseCode = course, ImportKey = course };
+            var chapter = new CentChapter { Id = Guid.NewGuid(), CourseCode = course, SourceId = source.Id, ImportKey = course };
+            db.AddRange(new CentCourse { Code = course }, source, chapter);
+            foreach (var number in new[] { 1, 2 }) {
+                var name = $"{course}-{number}";
+                var topic = new CentTopic { Id = Guid.NewGuid(), CourseCode = course, ChapterId = chapter.Id, ImportKey = name, Title = name };
+                topics.Add(topic);
+                db.AddRange(topic, new CentQuestion { Subject = course, Topic = name, TopicId = topic.Id, Text = name,
+                    OptionsJson = """["A","B"]""", Kind = "diagnostic", Active = true });
+            }
+        }
+        await db.SaveChangesAsync();
+        var practice = new CentPractice(db, new CentAccess(db));
+        var request = Guid.NewGuid();
+        var first = topics[0];
+        var second = topics[2];
+        var result = JsonSerializer.SerializeToElement(await practice.Start(user.Id, "diagnostic", request, default,
+            topicIds: [first.Id, second.Id]), CentExamJson.Options);
+        var labels = result.GetProperty("questions").EnumerateArray().Select(q => q.GetProperty("topic").GetString()).Order();
+        Assert.Equal(new[] { first.Title, second.Title }, labels);
+        var retry = JsonSerializer.SerializeToElement(await practice.Start(user.Id, "diagnostic", request, default,
+            topicIds: [second.Id, first.Id, first.Id]), CentExamJson.Options);
+        Assert.Equal(result.GetRawText(), retry.GetRawText());
+        await Assert.ThrowsAsync<CentException>(() => practice.Start(user.Id, "diagnostic", request, default, topicIds: [first.Id, topics[1].Id]));
+        await Assert.ThrowsAsync<CentException>(() => practice.Start(user.Id, "diagnostic", Guid.NewGuid(), default, "math", topicIds: [first.Id, second.Id]));
+    }
+
+    [Fact]
     public async Task Adding_release_topics_does_not_change_legacy_mastery_denominators()
     {
         using var connection = new SqliteConnection("Data Source=:memory:"); await connection.OpenAsync();

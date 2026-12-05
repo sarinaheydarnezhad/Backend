@@ -28,6 +28,9 @@ internal static class CentAdminExamDrafts
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DraftQuestion[]? Questions, Template? Template = null,
         long PriceRial = 0, long? DiscountPriceRial = null, bool SubscriptionOnly = false,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid[]? QuestionIds = null);
+
+    internal static (long Price, long? Discount) StorePrice(CentExamVersion version, Draft draft) =>
+        version.StorePriceRial is { } price ? (price, version.StoreDiscountPriceRial) : (draft.PriceRial, draft.DiscountPriceRial);
     internal sealed record DraftQuestion(Guid Id, Guid? BankQuestionId, string Text, string[] Options,
         int CorrectAnswer, string Explanation, string? FigureSvg = null, string? SubjectId = null, Guid? TopicId = null);
     internal sealed record Selection(string SubjectId, Guid[] QuestionIds);
@@ -391,9 +394,7 @@ internal static class CentAdminExamDrafts
         var row = await Find(id, db, ct);
         if (row.Status == "PUBLISHED") return Results.Ok(new { row.Id, row.Status });
         if (row.Status != "DRAFT" || row.Revision != input.Revision) throw Conflict();
-        CentModule.Check(input.PriceRial is >= 0 and <= 2_000_000_000 && (!input.SubscriptionOnly || input.PriceRial == 0) &&
-            (input.DiscountPriceRial is null || input.DiscountPriceRial > 0 && input.DiscountPriceRial < input.PriceRial),
-            "قیمت فقط برای خرید تک‌آزمون قابل تنظیم است و قیمت تخفیف‌خورده باید از قیمت اصلی کمتر باشد.");
+        ValidatePrice(input.PriceRial, input.DiscountPriceRial, input.SubscriptionOnly);
         var draft = await Resolve(CentExamJson.Read<Draft>(row.DefinitionJson), (ids, token) => LoadBank(db, ids, token), ct);
         CentModule.Check(draft.Template is not null, "ابتدا سؤال‌ها را بر اساس ساختار آزمون انتخاب کنید.", 409);
         var template = draft.Template!;
@@ -401,14 +402,34 @@ internal static class CentAdminExamDrafts
             draft.Questions!.Where(q => q.SubjectId == s.SubjectId).Select(q => q.Id).ToArray())).ToArray(), db, ct);
         row.DefinitionJson = CentExamJson.Write(draft with { PriceRial = input.PriceRial, DiscountPriceRial = input.DiscountPriceRial,
             SubscriptionOnly = input.SubscriptionOnly, QuestionIds = References(checkedDraft), Questions = null });
-        if (input.PriceRial > 0) db.Products.Add(new CentProduct {
-            Id = ProductId(id), Title = draft.Label, Kind = PaidKind, PriceRial = input.DiscountPriceRial ?? input.PriceRial, Active = true
-        });
+        await SetProduct(db, id, draft.Label, input.PriceRial, input.DiscountPriceRial, ct);
         row.Status = "PUBLISHED";
         row.AvailableForNewStarts = true;
         row.Revision++;
         await SaveChange(db, actor, "PUBLISH_CUSTOM_EXAM", ct);
         return Results.Ok(new { row.Id, row.Status });
+    }
+
+    internal static void ValidatePrice(long price, long? discount, bool restricted) =>
+        CentModule.Check(price is >= 0 and <= 2_000_000_000 && (!restricted || price == 0) &&
+            (discount is null || discount > 0 && discount < price),
+            "قیمت تک‌آزمون معتبر نیست. قیمت با تخفیف باید از قیمت اصلی کمتر باشد.");
+
+    internal static async Task SetProduct(CentDbContext db, string id, string label, long price, long? discount, CancellationToken ct)
+    {
+        var product = await db.Products.SingleOrDefaultAsync(p => p.Id == ProductId(id), ct);
+        CentModule.Check(product is null || product.Kind == PaidKind, "شناسه محصول آزمون تکراری است.", 409);
+        if (price == 0) {
+            if (product is not null) product.Active = false;
+            return;
+        }
+        if (product is null) {
+            product = new CentProduct { Id = ProductId(id), Kind = PaidKind };
+            db.Products.Add(product);
+        }
+        product.Title = label;
+        product.PriceRial = discount ?? price;
+        product.Active = true;
     }
 
     private static async Task<IResult> Archive(string id, ClaimsPrincipal actor, CentDbContext db, CancellationToken ct)

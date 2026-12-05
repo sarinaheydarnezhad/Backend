@@ -135,6 +135,28 @@ using (var scope = app.Services.CreateScope()) {
         )
         """);
     await db.Database.ExecuteSqlRawAsync("CREATE TABLE IF NOT EXISTS cent_admin_settings (\"Key\" TEXT NOT NULL PRIMARY KEY, \"Value\" INTEGER NOT NULL)");
+    var packageColumns = await db.Database.SqlQueryRaw<string>("SELECT name AS Value FROM pragma_table_info('cent_recommended_bundles')").ToListAsync();
+    if (packageColumns.Count > 0 && !packageColumns.Contains("ExamVersionIdsJson"))
+        await db.Database.ExecuteSqlRawAsync("ALTER TABLE cent_recommended_bundles ADD COLUMN ExamVersionIdsJson TEXT NULL");
+    var examColumns = await db.Database.SqlQueryRaw<string>("SELECT name AS Value FROM pragma_table_info('cent_exam_versions')").ToListAsync();
+    if (!examColumns.Contains("PackageOnly"))
+        await db.Database.ExecuteSqlRawAsync("ALTER TABLE cent_exam_versions ADD COLUMN PackageOnly INTEGER NOT NULL DEFAULT 0");
+    if (!examColumns.Contains("StorePriceRial"))
+        await db.Database.ExecuteSqlRawAsync("ALTER TABLE cent_exam_versions ADD COLUMN StorePriceRial INTEGER NULL");
+    if (!examColumns.Contains("StoreDiscountPriceRial"))
+        await db.Database.ExecuteSqlRawAsync("ALTER TABLE cent_exam_versions ADD COLUMN StoreDiscountPriceRial INTEGER NULL");
+    await db.Database.ExecuteSqlRawAsync("""
+        CREATE TABLE IF NOT EXISTS cent_package_exam_attempts (
+            Id TEXT NOT NULL PRIMARY KEY,
+            OrderId TEXT NOT NULL REFERENCES cent_orders(Id),
+            ExamVersionId TEXT NOT NULL REFERENCES cent_exam_versions(Id),
+            ExpiresAtUtc TEXT NULL
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS IX_cent_package_exam_attempts_OrderId_ExamVersionId
+            ON cent_package_exam_attempts(OrderId, ExamVersionId);
+        CREATE INDEX IF NOT EXISTS IX_cent_package_exam_attempts_ExamVersionId
+            ON cent_package_exam_attempts(ExamVersionId);
+        """);
     if (builder.Configuration.GetValue<bool>("upgrade-google-auth"))
         await GoogleAuthUpgrade.Apply((PreviewDb)db, databasePath);
     if (builder.Configuration.GetValue<bool>("upgrade-sms-auth"))

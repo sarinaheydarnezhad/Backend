@@ -124,7 +124,8 @@ public sealed class CentSubjectCommerce(CentDbContext db, CentGateway gateway)
                 if (q.Items is { } items) {
                     var current = await CentStorePricing.Resolve(db, items.Select(i => i.Selection).ToArray(), catalog, ct);
                     CentModule.Check(items.Zip(current).All(pair => pair.First.Plan == pair.Second.Plan &&
-                        pair.First.SubjectIds.SequenceEqual(pair.Second.SubjectIds)),
+                        pair.First.SubjectIds.SequenceEqual(pair.Second.SubjectIds) &&
+                        (pair.First.ExamVersionIds ?? []).SequenceEqual(pair.Second.ExamVersionIds ?? [])),
                         "قیمت یا محتوای سبد تغییر کرده؛ دوباره پیش‌فاکتور بگیر.", 409, "cart_changed");
                 }
                 foreach (var line in q.Lines) {
@@ -208,6 +209,10 @@ public sealed class CentSubjectCommerce(CentDbContext db, CentGateway gateway)
                 SubjectId = line.SubjectId, ContentReleaseId = line.ContentReleaseId, StartsAt = starts,
                 ExpiresAt = line.Months == 0 ? null : starts.AddMonths(line.Months) });
         }
+        foreach (var item in q.Items ?? [])
+            foreach (var versionId in item.ExamVersionIds ?? [])
+                db.Add(new CentPackageExamAttempt { OrderId = order.Id, ExamVersionId = versionId,
+                    ExpiresAtUtc = item.Plan.Months == 0 ? null : paidAt.UtcDateTime.AddMonths(item.Plan.Months) });
     }
 }
 

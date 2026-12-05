@@ -29,10 +29,23 @@ public static class CentExamEngine
             .Concat(run.Receipts.Select(r => CentExamJson.Read<ExamReceipt>(r.ReceiptJson).AcceptedAt)).Max();
         CentModule.Check(now >= lastObservation, "Server clock moved backwards; exam state is retained.", 503, "temporarily_unavailable");
         if (run.Mock.Status == "SUBMITTING") { Finalize(run); return; }
+        RestoreMissingActivation(run);
         while (run.Mock.Status == "ACTIVE" && run.Mock.ActiveDeadline <= now) {
             var section = run.Sections.Single(s => s.Id == run.Mock.ActiveSectionId);
             Close(run, section, "CLOSED_TIMEOUT", section.Deadline!.Value, now);
         }
+    }
+
+    private static void RestoreMissingActivation(CentExamRun run)
+    {
+        if (run.Mock.Status != "ACTIVE" || run.Mock.ActiveDeadline is not { } deadline) return;
+        // Older writes could save the attempt's deadline while leaving its next section pending.
+        // Restore only the recorded schedule, without giving the student any extra time.
+        var section = run.Sections.SingleOrDefault(s => s.Id == run.Mock.ActiveSectionId);
+        if (section is not { State: "PENDING", ActivatedAt: null, Deadline: null, Order: > 1 }) return;
+        var previous = run.Sections.SingleOrDefault(s => s.Order == section.Order - 1);
+        if (previous?.ClosedAt is { } closedAt && closedAt.AddSeconds(section.DurationSeconds) == deadline)
+            Activate(run, section, closedAt);
     }
     public static ExamReceipt Apply(CentExamRun run, string action, ExamCommand command, DateTimeOffset now)
     {

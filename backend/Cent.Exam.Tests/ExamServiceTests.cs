@@ -2,12 +2,105 @@ using System.Reflection;
 using System.Text.Json;
 using Cent.Module;
 using Cent.Module.Exams;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 
 namespace Cent.Exam.Tests;
 
 public sealed class ExamServiceTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Relational_store_preserves_each_sections_own_deadline(bool endReadingEarly)
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = new ReleaseTestContext(new DbContextOptionsBuilder<CentDbContext>().UseSqlite(connection).Options);
+        var fixture = new ExamFixture();
+        var run = fixture.Run();
+        await SeedRelationalAttempt(db, run);
+        var service = new CentExamService(new CentExamStore(db, fixture.Clock), fixture.Admission);
+        var reading = run.Sections[0];
+        var transition = endReadingEarly ? fixture.Clock.Now.AddMinutes(7) : reading.Deadline!.Value;
+        fixture.Clock.Now = transition;
+        if (endReadingEarly)
+            await service.Command(fixture.Owner, run.Attempt.Id, "advance",
+                new(Guid.NewGuid(), reading.Id, 1, ConfirmForfeitRemainingTime: true), default);
+        else
+            await service.Read(fixture.Owner, run.Attempt.Id, false, default);
+
+        db.ChangeTracker.Clear();
+        var closedReading = await db.AttemptSections.AsNoTracking().SingleAsync(s => s.Id == reading.Id);
+        Assert.Equal(endReadingEarly ? "CLOSED_EARLY" : "CLOSED_TIMEOUT", closedReading.State);
+        Assert.Equal(transition, closedReading.ClosedAt);
+        foreach (var section in run.Sections.Skip(1)) {
+            var stored = await db.AttemptSections.AsNoTracking().SingleAsync(s => s.Id == section.Id);
+            Assert.Equal("ACTIVE", stored.State);
+            Assert.Equal(transition, stored.ActivatedAt);
+            transition = transition.AddSeconds(section.DurationSeconds);
+            Assert.Equal(transition, stored.Deadline);
+            var state = JsonSerializer.SerializeToElement(await service.Read(fixture.Owner, run.Attempt.Id, false, default), CentExamJson.Options);
+            Assert.Equal(section.DurationSeconds, (state.GetProperty("activeSection").GetProperty("deadline").GetDateTimeOffset() -
+                state.GetProperty("serverNow").GetDateTimeOffset()).TotalSeconds);
+            fixture.Clock.Now = transition;
+            await service.Read(fixture.Owner, run.Attempt.Id, false, default);
+            db.ChangeTracker.Clear();
+        }
+        var finalized = await db.MockAttempts.AsNoTracking().SingleAsync();
+        Assert.Equal("EXPIRED", finalized.Status);
+        Assert.Equal(transition, finalized.EffectiveEndedAt);
+        Assert.True(finalized.EffectiveEndedAt <= run.Attempt.CreatedAt.AddSeconds(fixture.Definition.TotalDurationSeconds));
+    }
+
+    [Theory]
+    [InlineData(5, true)]
+    [InlineData(240, false)]
+    public async Task Reopening_repairs_the_missing_timer_without_resetting_the_schedule(int minutesAway, bool stillActive)
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = new ReleaseTestContext(new DbContextOptionsBuilder<CentDbContext>().UseSqlite(connection).Options);
+        var fixture = new ExamFixture();
+        var run = fixture.Run();
+        var transition = fixture.Clock.Now.AddMinutes(3);
+        CentExamEngine.Apply(run, "advance", new(Guid.NewGuid(), run.Sections[0].Id, 1, ConfirmForfeitRemainingTime: true), transition);
+        var math = run.Sections[1];
+        math.State = "PENDING";
+        math.ActivatedAt = null;
+        math.Deadline = null;
+        await SeedRelationalAttempt(db, run);
+
+        fixture.Clock.Now = transition.AddMinutes(minutesAway);
+        var service = new CentExamService(new CentExamStore(db, fixture.Clock), fixture.Admission);
+        var resumed = await service.Resume(fixture.Owner, default);
+        var storedMath = await db.AttemptSections.AsNoTracking().SingleAsync(s => s.Id == math.Id);
+        Assert.Equal(transition, storedMath.ActivatedAt);
+        Assert.Equal(transition.AddSeconds(math.DurationSeconds), storedMath.Deadline);
+        if (stillActive) {
+            Assert.Equal(run.Attempt.Id, resumed);
+            Assert.Equal("ACTIVE", storedMath.State);
+        } else {
+            Assert.Null(resumed);
+            var finalized = await db.MockAttempts.AsNoTracking().SingleAsync();
+            Assert.Equal("EXPIRED", finalized.Status);
+            Assert.NotNull(finalized.ResultJson);
+            Assert.Equal(transition.AddSeconds(run.Sections.Skip(1).Sum(s => s.DurationSeconds)), finalized.EffectiveEndedAt);
+        }
+    }
+
+    private static async Task SeedRelationalAttempt(ReleaseTestContext db, CentExamRun run)
+    {
+        await db.Database.EnsureCreatedAsync();
+        db.Add(new CentUser { Id = run.Attempt.UserId, Email = "timing@example.invalid", NormalizedEmail = "TIMING@EXAMPLE.INVALID" });
+        db.AddRange(run.Attempt, run.Mock);
+        db.AddRange(run.Sections);
+        db.AddRange(run.Questions);
+        db.AddRange(run.Receipts);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+    }
+
     [Fact]
     public async Task Shared_bank_edits_apply_to_new_attempts_and_keep_issued_content()
     {
