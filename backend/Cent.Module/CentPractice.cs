@@ -245,8 +245,9 @@ public static class CentPracticeEndpoints
         CentModule.Check(input.Difficulty is "easy" or "medium" or "hard" && Exams.CentAdminExamDrafts.ValidKind(input.Kind),
             "سختی یا کاربرد سؤال معتبر نیست.");
         CentModule.Check(input.Text is { Length: > 0 and <= 8000 } && !string.IsNullOrWhiteSpace(input.Text) &&
-            (input.TopicId.HasValue || (input.Topic?.Trim().Length is > 0 and <= 500)) &&
-            input.Explanation is { Length: <= 8000 }, "متن و موضوع سؤال را بررسی کنید.");
+            input.Explanation is { Length: <= 8000 }, "متن و توضیح سؤال را بررسی کنید.");
+        CentModule.Check(input.TopicId.HasValue || (input.Topic?.Trim().Length ?? 0) <= 500,
+            "موضوع سؤال باید حداکثر ۵۰۰ نویسه باشد.");
         CentModule.Check(input.Options is { Length: >= 3 } && input.Options.All(s => s is { Length: <= 1000 } && !string.IsNullOrWhiteSpace(s)) &&
             input.Options.Select(s => s.Trim()).Distinct(StringComparer.Ordinal).Count() == input.Options.Length &&
             input.CorrectAnswer >= 0 && input.CorrectAnswer < input.Options.Length, "حداقل سه گزینه متفاوت و یک گزینه صحیح لازم است.");

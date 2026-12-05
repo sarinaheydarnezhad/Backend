@@ -184,6 +184,24 @@ public sealed class ExamApiTests
         Assert.Equal(HttpStatusCode.NotFound, (await http.GetAsync(path)).StatusCode);
     }
     [Fact]
+    public async Task Resume_is_owner_scoped_and_reconciles_time_spent_away()
+    {
+        var f = new ExamFixture(); var (app, client) = await Host(f); await using var host = app; using var http = client;
+        const string resume = "/api/cent/v1/assessment/mock-attempts/resume";
+        var id = await f.Start();
+        Assert.Equal(HttpStatusCode.Unauthorized, (await http.GetAsync(resume)).StatusCode);
+        http.DefaultRequestHeaders.Authorization = new("Bearer", Guid.NewGuid().ToString());
+        Assert.Equal(JsonValueKind.Null, (await Json(await http.GetAsync(resume))).GetProperty("attemptId").ValueKind);
+        http.DefaultRequestHeaders.Authorization = new("Bearer", f.Owner.ToString());
+        f.Clock.Now = f.Clock.Now.AddMinutes(95);
+        Assert.Equal(id, (await Json(await http.GetAsync(resume))).GetProperty("attemptId").GetGuid());
+        Assert.Equal("biology", f.Store.Runs[id].Sections.Single(s => s.Id == f.Store.Runs[id].Mock.ActiveSectionId).SubjectId);
+        f.Clock.Now = f.Clock.Now.AddMinutes(46);
+        Assert.Equal(JsonValueKind.Null, (await Json(await http.GetAsync(resume))).GetProperty("attemptId").ValueKind);
+        Assert.Equal("EXPIRED", f.Store.Runs[id].Mock.Status);
+    }
+
+    [Fact]
     public async Task Results_are_terminal_only_and_timeout_zero_answer_outcome_is_explicit()
     {
         var f = new ExamFixture(); var (app, client) = await Host(f); await using var host = app; using var http = client;

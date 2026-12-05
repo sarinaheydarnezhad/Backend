@@ -11,6 +11,7 @@ public interface ICentExamStore
     Task<T> Start<T>(Guid owner, Guid requestId, Func<CentExamRun?, DateTimeOffset, Task<(CentExamRun Run, T Value)>> operation, CancellationToken ct);
     Task<T> Execute<T>(Guid owner, Guid id, Func<CentExamRun, DateTimeOffset, T> operation, CancellationToken ct);
     Task<Guid[]> History(Guid owner, Guid? before, int limit, CancellationToken ct);
+    Task<Guid[]> ResumeCandidates(Guid owner, CancellationToken ct);
     Task<Guid[]> Due(DateTimeOffset now, CancellationToken ct);
     Task<Guid?> Owner(Guid attempt, CancellationToken ct);
     Task<bool> HasSubscription(Guid owner, CancellationToken ct) => Task.FromResult(false);
@@ -146,6 +147,12 @@ public sealed class CentExamStore(CentDbContext db, TimeProvider clock) : ICentE
         }
         return await query.OrderByDescending(a => a.CreatedAt).ThenByDescending(a => a.Id).Take(limit).Select(a => a.Id).ToArrayAsync(ct);
     }
+    public Task<Guid[]> ResumeCandidates(Guid owner, CancellationToken ct) =>
+        (from a in db.Attempts.AsNoTracking()
+         join m in db.MockAttempts.AsNoTracking() on a.Id equals m.AttemptId
+         where a.UserId == owner && (m.Status == "ACTIVE" || m.Status == "SUBMITTING")
+         orderby a.CreatedAt descending, a.Id descending
+         select a.Id).ToArrayAsync(ct);
     public Task<Guid[]> Due(DateTimeOffset now, CancellationToken ct) => db.MockAttempts.AsNoTracking()
         .Where(m => (m.Status == "ACTIVE" && m.ActiveDeadline <= now) || m.Status == "SUBMITTING")
         .OrderBy(m => m.ActiveDeadline).Select(m => m.AttemptId).Take(100).ToArrayAsync(ct);

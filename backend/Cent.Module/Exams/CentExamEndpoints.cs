@@ -46,6 +46,8 @@ public static class CentExamEndpoints
             var response = await s.Start(p.UserId(), input, ct);
             return Results.Json(response.State, statusCode: response.Created ? 201 : 200);
         });
+        attempts.MapGet("/resume", async (ClaimsPrincipal p, CentExamService s, CancellationToken ct) =>
+            Results.Ok(new { attemptId = await s.Resume(p.UserId(), ct) }));
         attempts.MapGet("/{id:guid}", async (Guid id, ClaimsPrincipal p, CentExamService s, CancellationToken ct) => Results.Ok(await s.Read(p.UserId(), id, false, ct)));
         attempts.MapGet("/{id:guid}/active-section", async (Guid id, ClaimsPrincipal p, CentExamService s, CancellationToken ct) => Results.Ok(await s.Read(p.UserId(), id, true, ct)));
         // JsonElement preserves missing vs explicit null selectedOptionId. Binding a

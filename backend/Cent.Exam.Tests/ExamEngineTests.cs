@@ -80,6 +80,30 @@ public sealed class ExamEngineTests
         Assert.Equal(2, receipt.AppliedRevision);
     }
     [Fact]
+    public void Every_deadline_closes_its_section_and_starts_the_next_without_a_command()
+    {
+        var fixture = new ExamFixture();
+        var run = fixture.Run();
+        foreach (var section in run.Sections.OrderBy(s => s.Order)) {
+            Assert.Equal(section.Id, run.Mock.ActiveSectionId);
+            var deadline = section.Deadline!.Value;
+            CentExamEngine.Reconcile(run, deadline);
+            Assert.Equal("CLOSED_TIMEOUT", section.State);
+            Assert.Equal(deadline, section.ClosedAt);
+            if (section.Order < run.Sections.Count) {
+                var next = run.Sections.Single(s => s.Order == section.Order + 1);
+                Assert.Equal(next.Id, run.Mock.ActiveSectionId);
+                Assert.Equal(deadline, next.ActivatedAt);
+                Assert.Equal(deadline.AddSeconds(next.DurationSeconds), run.Mock.ActiveDeadline);
+            }
+        }
+        Assert.Equal("EXPIRED", run.Mock.Status);
+        Assert.Null(run.Mock.ActiveSectionId);
+        Assert.NotNull(run.Mock.ResultJson);
+        Assert.Empty(run.Receipts);
+    }
+
+    [Fact]
     public void Exact_deadline_rejects_late_answer_and_catches_up_without_reset()
     {
         var f = new ExamFixture(); var run = f.Run(); var q = run.Questions[0];

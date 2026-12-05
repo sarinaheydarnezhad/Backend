@@ -31,7 +31,7 @@ public sealed class AdminApiTests
             await db.SaveChangesAsync();
         });
         string[] columns = ["subject", "topic", "difficulty", "kind", "question", "option_1", "option_2", "option_3", "correct_option", "explanation"];
-        string[] first = [subject, "Numbers", "easy", "diagnostic", "First imported question", "A", "B", "C", "۲", "The second choice."];
+        string[] first = [subject, "", "easy", "diagnostic", "First imported question", "A", "B", "C", "۲", "The second choice."];
         string[] second = [subject, "Numbers", "medium", "simulator", "Second imported question", "D", "E", "F", "1", "The first choice."];
         var workbook = QuestionWorkbook(columns, first, second);
         async Task<HttpResponseMessage> Upload(byte[] data)
@@ -59,6 +59,7 @@ public sealed class AdminApiTests
         Assert.Equal(0, imported.GetProperty("errors").GetArrayLength());
         var questions = imported.GetProperty("questions");
         var id = questions[0].GetProperty("id").GetGuid();
+        Assert.Equal("", questions[0].GetProperty("topic").GetString());
         Assert.Equal(1, questions[0].GetProperty("correctAnswer").GetInt32());
         Assert.False(questions[0].GetProperty("active").GetBoolean());
         var repeated = await Json(await Upload(workbook));
@@ -66,7 +67,7 @@ public sealed class AdminApiTests
         Assert.Equal(2, repeated.GetProperty("alreadyImported").GetInt32());
         Assert.Equal(id, repeated.GetProperty("questions")[0].GetProperty("id").GetGuid());
 
-        var edit = new { subject, topic = "Numbers", difficulty = "easy", kind = "diagnostic", text = "Edited after import",
+        var edit = new { subject, topic = "", difficulty = "easy", kind = "diagnostic", text = "Edited after import",
             options = new[] { "A", "B", "C" }, correctAnswer = 2, explanation = "Updated explanation", active = false };
         Assert.Equal(HttpStatusCode.BadRequest, (await f.Client.PutAsJsonAsync($"{prefix}/{id}", edit with { correctAnswer = 3 })).StatusCode);
         (await f.Client.PutAsJsonAsync($"{prefix}/{id}", edit)).EnsureSuccessStatusCode();
@@ -92,8 +93,8 @@ public sealed class AdminApiTests
         f.As("ExamManager");
         var template = await Json(await f.Client.PutAsJsonAsync(admin + "/assessment-templates/diagnostic", new {
             kind = "diagnostic", revision = 0, sections = new[] {
-                new { subjectId = math, topic = "Numbers", questionCount = 2, durationMinutes = 10 },
-                new { subjectId = logic, topic = "Deduction", questionCount = 1, durationMinutes = 10 }
+                new { subjectId = math, topic = (string?)null, questionCount = 2, durationMinutes = 10 },
+                new { subjectId = logic, topic = (string?)"Deduction", questionCount = 1, durationMinutes = 10 }
             }
         }));
         var requestId = Guid.NewGuid();
@@ -140,6 +141,7 @@ public sealed class AdminApiTests
             Assert.Equal(preview.GetProperty("questions").EnumerateArray().Select(q => q.GetProperty("id").GetGuid()), ids);
             Assert.Equal(3, await db.Questions.CountAsync(q => q.Subject == math || q.Subject == logic));
             Assert.Equal(ids.Length, await db.Questions.CountAsync(q => ids.Contains(q.Id)));
+            Assert.Equal("", (await db.Questions.SingleAsync(q => q.Id == ids[1])).Topic);
             Assert.Equal("Deduction", (await db.Questions.SingleAsync(q => q.Id == ids[2])).Topic);
         });
     }

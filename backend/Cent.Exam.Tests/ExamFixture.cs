@@ -106,6 +106,9 @@ public sealed class MemoryExamStore : ICentExamStore
     public static CentExamRun Clone(CentExamRun r) => CentExamJson.Read<CentExamRun>(CentExamJson.Write(r));
     public Task<Guid[]> History(Guid owner, Guid? before, int limit, CancellationToken ct) => Task.FromResult(Runs.Values
         .Where(r => r.Attempt.UserId == owner).OrderByDescending(r => r.Attempt.CreatedAt).Select(r => r.Attempt.Id).Take(limit).ToArray());
+    public Task<Guid[]> ResumeCandidates(Guid owner, CancellationToken ct) => Task.FromResult(Runs.Values
+        .Where(r => r.Attempt.UserId == owner && r.Mock.Status is "ACTIVE" or "SUBMITTING")
+        .OrderByDescending(r => r.Attempt.CreatedAt).Select(r => r.Attempt.Id).ToArray());
     public Task<Guid[]> Due(DateTimeOffset now, CancellationToken ct) => Task.FromResult(Runs.Values.Where(r => r.Mock.Status == "ACTIVE" && r.Mock.ActiveDeadline <= now).Select(r => r.Attempt.Id).ToArray());
     public Task<Guid?> Owner(Guid attempt, CancellationToken ct) => Task.FromResult(Runs.TryGetValue(attempt, out var r) ? (Guid?)r.Attempt.UserId : null);
 }

@@ -186,6 +186,18 @@ public sealed class CentExamService(ICentExamStore store, ICentMockAdmission adm
                 }).ToArray(), nextCursor = (string?)null };
         }, ct);
     }
+    public async Task<Guid?> Resume(Guid owner, CancellationToken ct)
+    {
+        foreach (var id in await store.ResumeCandidates(owner, ct)) {
+            var active = await store.Execute(owner, id, (run, now) => {
+                CentExamEngine.Reconcile(run, now);
+                return run.Mock.Status == "ACTIVE";
+            }, ct);
+            if (active) return id;
+        }
+        return null;
+    }
+
     public async Task<object> History(Guid owner, Guid? cursor, int limit, CancellationToken ct)
     {
         CentModule.Check(limit is > 0 and <= 100, "Limit must be between 1 and 100.");
