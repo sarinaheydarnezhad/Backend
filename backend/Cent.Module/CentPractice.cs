@@ -1,6 +1,4 @@
 using System.Security.Claims;
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -16,28 +14,29 @@ public sealed class CentPractice(CentDbContext db, CentAccess access)
 {
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     public async Task<object> Start(Guid userId, string kind, Guid requestId, CancellationToken ct, string? course = null,
-        Guid? topicId = null, string? contentContract = null, Guid[]? topicIds = null)
+        Guid? topicId = null, string? contentContract = null, Guid[]? topicIds = null, string[]? courses = null, string? versionId = null)
     {
         CentModule.Check(contentContract is null || (contentContract == "passage-v1" && kind == "practice"), "قرارداد محتوای تمرین معتبر نیست.");
         var versioned = contentContract == "passage-v1";
         CentModule.Check(requestId != Guid.Empty && kind is "diagnostic" or "simulator" or "practice", "نوع آزمون معتبر نیست.");
-        CentModule.Check(topicIds is not { Length: > 0 } || (kind == "diagnostic" && topicId is null), "انتخاب چند مبحث فقط برای تعیین سطح معتبر است.");
-        var selectedTopics = topicIds is { Length: > 0 } ? topicIds.Distinct().Order().ToArray() : topicId is { } singleTopic ? [singleTopic] : Array.Empty<Guid>();
-        if (selectedTopics.Length > 0)
-            CentModule.Check(await db.Topics.CountAsync(t => selectedTopics.Contains(t.Id) && (course == null || t.CourseCode == course), ct)
-                == selectedTopics.Length, "موضوع معتبر نیست.");
-        var assessmentMode = selectedTopics.Length switch {
-            0 => "overview",
-            1 => selectedTopics[0].ToString(),
-            // Use a stable key that fits the existing 36-character column.
-            _ => "m:" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join(",", selectedTopics))).AsSpan(0, 16))
-        };
-        var courseCodes = JsonSerializer.Serialize(course is null ? Array.Empty<string>() : new[] { course });
+        CentModule.Check(courses is not { Length: > 0 } || (kind == "diagnostic" && course is null &&
+            courses.All(code => !string.IsNullOrWhiteSpace(code))), "انتخاب چند درس فقط برای تعیین سطح معتبر است.");
+        var selectedCourses = courses is { Length: > 0 } ? courses.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray()
+            : course is null ? [] : new[] { course };
+        if (kind == "diagnostic")
+            return await AttemptState(await CentPlacement.Start(db, access, userId, requestId, versionId, selectedCourses, ct), false, ct);
+
+        CentModule.Check(topicIds is not { Length: > 0 }, "برای تمرین یک مبحث انتخاب کنید.");
+        if (topicId is not null)
+            CentModule.Check(await db.Topics.AnyAsync(t => t.Id == topicId && (course == null || t.CourseCode == course), ct), "موضوع معتبر نیست.");
+        var assessmentMode = topicId?.ToString() ?? "overview";
+        var courseCodes = JsonSerializer.Serialize(selectedCourses);
         if (kind == "simulator") CentModule.Check(await access.HasSubscription(userId, ct), "برای شبیه‌ساز اشتراک فعال لازم است.", 403);
         var attempt = await db.Attempts.SingleOrDefaultAsync(a => a.UserId == userId && a.RequestId == requestId, ct);
         if (attempt is not null) CentModule.Check(attempt.Kind == kind && attempt.CourseCodesJson == courseCodes && attempt.AssessmentMode == assessmentMode, "شناسه درخواست تکراری است.", 409);
         if (attempt is null) {
-            CentModule.Check(course is null || await db.Courses.AnyAsync(c => c.Code == course && c.Active, ct), "درس معتبر نیست.");
+            CentModule.Check(selectedCourses.Length == 0 ||
+                await db.Courses.CountAsync(c => selectedCourses.Contains(c.Code) && c.Active, ct) == selectedCourses.Length, "درس معتبر نیست.");
             if (versioned && course is not null) {
                 var training = await db.Courses.Where(c => c.Code == course).Select(c => c.TrainingId).SingleOrDefaultAsync(ct);
                 CentModule.Check(training is { } id && await access.CanRead(userId, id, ct), "برای تمرین این درس دسترسی فعال لازم است.", 403, "access_required");
@@ -45,7 +44,7 @@ public sealed class CentPractice(CentDbContext db, CentAccess access)
             var day = DateTimeOffset.UtcNow.AddDays(-1);
             CentModule.Check(await db.Attempts.CountAsync(a => a.UserId == userId && a.CreatedAt > day, ct) < 20, "سقف روزانه آزمون‌ها تکمیل شده است.", 429);
             var candidates = await db.Questions.AsNoTracking().Where(q => q.Active && (q.Kind == kind || q.Kind == "both") &&
-                (course == null || q.Subject == course) && (selectedTopics.Length == 0 || q.TopicId.HasValue && selectedTopics.Contains(q.TopicId.Value)) &&
+                (course == null || q.Subject == course) && (topicId == null || q.TopicId == topicId) &&
                 db.Courses.Any(c => c.Code == q.Subject && c.Active)).ToListAsync(ct);
             CurriculumRelease? release = null;
             if (versioned) {
@@ -107,6 +106,11 @@ public sealed class CentPractice(CentDbContext db, CentAccess access)
             }
             await db.SaveChangesAsync(ct);
         }
+        return await AttemptState(attempt, versioned, ct);
+    }
+
+    private async Task<object> AttemptState(CentAttempt attempt, bool versioned, CancellationToken ct)
+    {
         var rows = await db.AttemptQuestions.AsNoTracking().Where(q => q.AttemptId == attempt.Id).OrderBy(q => q.Position).ToListAsync(ct);
         // Flat legacy retries do not require the new companion table. A new-contract
         // retry must find the issued snapshot rather than reselect current content.
@@ -200,14 +204,17 @@ public static class CentPracticeEndpoints
         Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
     public sealed record StartInput(string Kind, Guid RequestId, string? Course = null, Guid? TopicId = null,
-        string? ContentContract = null, Guid[]? TopicIds = null);
+        string? ContentContract = null, Guid[]? TopicIds = null, string[]? Courses = null, string? VersionId = null);
     public sealed record SubmitInput(Dictionary<Guid, int?> Answers);
     public static void MapCentPractice(this RouteGroupBuilder group)
     {
         group.MapReviewedAssessments();
+        group.MapGet("/placement-exam", async (ClaimsPrincipal p, CentDbContext db, CentAccess access, CancellationToken ct) =>
+            Results.Ok(new { exam = await CentPlacement.Configuration(db, access, p.UserId(), ct) })).RequireAuthorization("CentUser");
         var attempts = group.MapGroup("/attempts").RequireAuthorization("CentUser");
         attempts.MapPost("/", async (StartInput input, ClaimsPrincipal p, CentPractice service, CancellationToken ct) =>
-            Results.Ok(await service.Start(p.UserId(), input.Kind, input.RequestId, ct, input.Course, input.TopicId, input.ContentContract, input.TopicIds)));
+            Results.Ok(await service.Start(p.UserId(), input.Kind, input.RequestId, ct, input.Course, input.TopicId,
+                input.ContentContract, input.TopicIds, input.Courses, input.VersionId)));
         attempts.MapPost("/{id:guid}/submit", async (Guid id, SubmitInput input, ClaimsPrincipal p, CentPractice service, CancellationToken ct) => {
             CentModule.Check(input.Answers is not null, "پاسخ‌ها لازم است."); return Results.Ok(await service.Submit(p.UserId(), id, input.Answers!, ct));
         });

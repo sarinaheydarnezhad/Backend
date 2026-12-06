@@ -174,16 +174,15 @@ public static class CentAdminConsole
             var versions = await db.ExamVersions.AsNoTracking().Where(x => x.Status != Exams.CentAdminExamDrafts.TemplateStatus).OrderBy(x => x.Id)
                 .Skip(Math.Max(0, offset ?? 0)).Take(Math.Clamp(limit ?? 100, 1, 100)).ToListAsync(ct);
             return Results.Ok(versions.Select(x => {
-                var draft = Exams.CentAdminExamDrafts.IsCustom(x.Id) ? Exams.CentExamJson.Read<Exams.CentAdminExamDrafts.Draft>(x.DefinitionJson) : null;
-                return new { x.Id, custom = draft is not null, kind = draft?.Template?.Kind,
-                    label = draft?.Label ?? Exams.CentExamJson.Read<Exams.ExamDefinition>(x.DefinitionJson).Label,
+                var draft = Exams.CentAdminExamDrafts.IsCustom(x.Id) ? Exams.CentAdminExamDrafts.ReadDraft(x) : null;
+                return new { x.Id, custom = draft is not null, kind = x.ExamKind ?? draft?.Template?.Kind,
+                    label = x.Title ?? draft?.Label ?? Exams.CentExamJson.Read<Exams.ExamDefinition>(x.DefinitionJson).Label,
                     x.ConfigurationRevision, x.Status, x.AvailableForNewStarts, x.SyllabusRevisionId, x.ContentReleaseId, x.Revision };
             }));
         }).RequireAuthorization("CentAdmin:exams");
         admin.MapGet("/assessments/{id}", async (string id, CentDbContext db, CancellationToken ct) => {
             var version = await db.ExamVersions.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id && x.Status != Exams.CentAdminExamDrafts.TemplateStatus, ct); CentModule.Check(version is not null, "نسخه آزمون پیدا نشد.", 404);
-            var draft = Exams.CentAdminExamDrafts.IsCustom(id) ? Exams.CentExamJson.Read<Exams.CentAdminExamDrafts.Draft>(version!.DefinitionJson) : null;
-            if (draft is not null) draft = await Exams.CentAdminExamDrafts.Resolve(draft, (ids, token) => Exams.CentAdminExamDrafts.LoadBank(db, ids, token), ct);
+            var draft = Exams.CentAdminExamDrafts.IsCustom(id) ? await Exams.CentAdminExamDrafts.LoadDraft(version!, db, ct) : null;
             var definition = draft is null ? Exams.CentExamJson.Read<Exams.ExamDefinition>(version!.DefinitionJson) : null;
             var release = definition?.ContentReleaseId is { } releaseId
                 ? await db.ExamContentReleases.AsNoTracking().Include(r => r.Questions)
@@ -191,7 +190,8 @@ public static class CentAdminConsole
             var pool = release is null ? null : await Exams.CentExamReleaseContent.Resolve(release,
                 (ids, token) => Exams.CentAdminExamDrafts.LoadBank(db, ids, token), ct);
             var attempts = await db.MockAttempts.CountAsync(x => x.ExamVersionId == id, ct);
-            return Results.Ok(new { version, draft, pool, attempts });
+            var activeDiagnostic = draft is null ? null : await Exams.CentAdminExamDrafts.FindActiveDiagnostic(db, ct);
+            return Results.Ok(new { version, draft, pool, attempts, activeDiagnostic });
         }).RequireAuthorization("CentAdmin:exams");
         admin.MapGet("/question-bank", async (int? page, int? size, string? search, string? status, string? subject, string? kind, string? topic, Guid? topicId, Guid? id, CentDbContext db, CancellationToken ct) => {
             var q = Search(search); return Results.Ok(await List(db.Questions.AsNoTracking().Where(x => (q == "" || x.Text.Contains(q) || x.Topic.Contains(q) || db.Topics.Any(t => t.Id == x.TopicId && t.Title.Contains(q))) &&

@@ -6,14 +6,20 @@ namespace Cent.Module.Exams;
 public interface ICentExamStore
 {
     Task<CentExamVersion[]> Versions(CancellationToken ct);
+    async Task<CentExamVersion?> Version(string id, CancellationToken ct) =>
+        (await Versions(ct)).SingleOrDefault(v => v.Id == id);
     Task<CentExamContentRelease?> Release(string id, CancellationToken ct);
     Task<CentQuestion[]> BankQuestions(Guid[] ids, CancellationToken ct) => Task.FromResult(Array.Empty<CentQuestion>());
+    Task<CentExamVersionQuestion[]> VersionQuestions(string id, CancellationToken ct) => Task.FromResult(Array.Empty<CentExamVersionQuestion>());
+    Task<CentExamVersionSection[]> VersionSections(string id, CancellationToken ct) => Task.FromResult(Array.Empty<CentExamVersionSection>());
+    Task<Dictionary<string, int>> VersionQuestionCounts(string id, CancellationToken ct) => Task.FromResult(new Dictionary<string, int>());
     Task<T> Start<T>(Guid owner, Guid requestId, Func<CentExamRun?, DateTimeOffset, Task<(CentExamRun Run, T Value)>> operation, CancellationToken ct);
     Task<T> Execute<T>(Guid owner, Guid id, Func<CentExamRun, DateTimeOffset, T> operation, CancellationToken ct);
     Task<Guid[]> History(Guid owner, Guid? before, int limit, CancellationToken ct);
     Task<Guid[]> ResumeCandidates(Guid owner, CancellationToken ct);
     Task<Guid[]> Due(DateTimeOffset now, CancellationToken ct);
     Task<Guid?> Owner(Guid attempt, CancellationToken ct);
+    Task<bool> IsPaidAttempt(Guid owner, string versionId, Guid requestId, CancellationToken ct);
     Task<bool> HasSubscription(Guid owner, CancellationToken ct) => Task.FromResult(false);
     Task AuthorizePaidStart(Guid owner, string versionId, Guid orderId, CancellationToken ct) =>
         throw new CentException(403, "exam_payment_required", "برای این تلاش باید هزینه آزمون را پرداخت کنید.");
@@ -23,8 +29,13 @@ public interface ICentExamStore
 public sealed class CentExamStore(CentDbContext db, TimeProvider clock) : ICentExamStore
 {
     public Task<CentExamVersion[]> Versions(CancellationToken ct) => db.ExamVersions.AsNoTracking().OrderBy(v => v.Id).ToArrayAsync(ct);
+    public Task<CentExamVersion?> Version(string id, CancellationToken ct) =>
+        db.ExamVersions.AsNoTracking().SingleOrDefaultAsync(v => v.Id == id, ct);
     public Task<CentExamContentRelease?> Release(string id, CancellationToken ct) => db.ExamContentReleases.AsNoTracking().Include(r => r.Questions).SingleOrDefaultAsync(r => r.Id == id, ct);
     public Task<CentQuestion[]> BankQuestions(Guid[] ids, CancellationToken ct) => CentAdminExamDrafts.LoadBank(db, ids, ct);
+    public Task<CentExamVersionQuestion[]> VersionQuestions(string id, CancellationToken ct) => CentAdminExamDrafts.LoadLinks(db, id, ct);
+    public Task<CentExamVersionSection[]> VersionSections(string id, CancellationToken ct) => CentAdminExamDrafts.LoadSections(db, id, ct);
+    public Task<Dictionary<string, int>> VersionQuestionCounts(string id, CancellationToken ct) => CentAdminExamDrafts.CountQuestionsBySubject(db, id, ct);
     private bool IsPreview => db.Database.ProviderName == "Microsoft.EntityFrameworkCore.Sqlite";
     private void RequireProvider() => CentModule.Check(db.Database.IsSqlServer() || IsPreview,
         "Versioned Mock Exams require SQL Server or SQLite.", 409, "unsupported_exam_contract");
@@ -38,7 +49,9 @@ public sealed class CentExamStore(CentDbContext db, TimeProvider clock) : ICentE
          where attempt.UserId == owner && mock.ExamVersionId == versionId && (mock.Status == "ACTIVE" || mock.Status == "SUBMITTING")
          select (Guid?)mock.AttemptId).FirstOrDefaultAsync(ct);
 
-    internal async Task<object> PaidAccess(Guid owner, string versionId, CancellationToken ct)
+    internal sealed record ExamPurchaseAccess(Guid? ActiveAttemptId, Guid? OrderId, Guid? PackageAttemptId, bool CanPurchase);
+
+    internal async Task<ExamPurchaseAccess> PaidAccess(Guid owner, string versionId, CancellationToken ct)
     {
         CentModule.Check(CentAdminExamDrafts.HasProductId(versionId) && await db.ExamVersions.AnyAsync(v => v.Id == versionId &&
             (v.Status == "PUBLISHED" || v.Status == "ARCHIVED"), ct), "آزمون قابل خرید پیدا نشد.", 404);
@@ -49,7 +62,7 @@ public sealed class CentExamStore(CentDbContext db, TimeProvider clock) : ICentE
         var orderId = await UnspentOrders(db, owner, productId).Where(o => o.Status == "PAID")
             .OrderBy(o => o.CreatedAt).Select(o => (Guid?)o.Id).FirstOrDefaultAsync(ct);
         var canPurchase = await db.Products.AnyAsync(p => p.Id == productId && p.Kind == CentAdminExamDrafts.PaidKind && p.Active, ct);
-        return new { activeAttemptId, orderId, packageAttemptId, canPurchase };
+        return new(activeAttemptId, orderId, packageAttemptId, canPurchase);
     }
 
     private IQueryable<CentPackageExamAttempt> PackageAttempts(Guid owner, string versionId, DateTime nowUtc) =>
@@ -72,6 +85,23 @@ public sealed class CentExamStore(CentDbContext db, TimeProvider clock) : ICentE
     }
 
     public Task<bool> HasSubscription(Guid owner, CancellationToken ct) => new CentAccess(db).HasSubscription(owner, ct);
+
+    public async Task<bool> IsPaidAttempt(Guid owner, string versionId, Guid requestId, CancellationToken ct)
+    {
+        // The attempt's request ID is the order or package credit consumed at start.
+        var paidOrders = db.Orders.Where(o => o.UserId == owner && o.Status == "PAID" && o.AmountRial > 0 &&
+            o.Provider != CentGateway.NoPaymentProvider);
+        if (CentAdminExamDrafts.HasProductId(versionId)) {
+            var productId = CentAdminExamDrafts.ProductId(versionId);
+            if (await paidOrders.AnyAsync(o => o.Id == requestId && o.ProductId == productId &&
+                o.Kind == CentAdminExamDrafts.PaidKind, ct)) return true;
+        }
+
+        return await (from credit in db.Set<CentPackageExamAttempt>()
+                      join order in paidOrders on credit.OrderId equals order.Id
+                      where credit.Id == requestId && credit.ExamVersionId == versionId && order.Kind == "SUBJECT_ORDER"
+                      select credit.Id).AnyAsync(ct);
+    }
 
     public async Task AuthorizePaidStart(Guid owner, string versionId, Guid orderId, CancellationToken ct)
     {

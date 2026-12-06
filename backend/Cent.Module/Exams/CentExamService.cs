@@ -21,7 +21,7 @@ public sealed class PendingCentMockAdmission : ICentMockAdmission
 
 // Phase 4 reuses the existing simulator access decision; it creates no new grant,
 // product or unrestricted start path. Content/publication gates still apply before
-// admission, and terminal owner review survives later subscription expiry.
+// admission. Answer review separately checks the purchase for the completed attempt.
 public sealed class ExistingCentMockAdmission(CentAccess access, IConfiguration? config = null) : ICentMockAdmission
 {
     public bool IsConfigured => true;
@@ -46,7 +46,7 @@ public sealed class CentExamService(ICentExamStore store, ICentMockAdmission adm
         var versions = new List<object>();
         bool? hasSubscription = null;
         foreach (var v in rows.Where(v => v.Status is "PUBLISHED" or "ARCHIVED")) {
-            var (d, draft) = ReadDefinition(v);
+            var (d, draft) = await ReadDefinition(v, ct);
             if (draft?.SubscriptionOnly == true) {
                 hasSubscription ??= owner is { } user && await store.HasSubscription(user, ct);
                 if (hasSubscription != true) continue;
@@ -62,7 +62,7 @@ public sealed class CentExamService(ICentExamStore store, ICentMockAdmission adm
     }
     public async Task<object> Configuration(string versionId, CancellationToken ct, Guid? owner = null)
     {
-        var v = await Version(versionId, ct); var (d, draft) = ReadDefinition(v);
+        var v = await Version(versionId, ct); var (d, draft) = await ReadDefinition(v, ct);
         if (draft?.SubscriptionOnly == true)
             CentModule.Check(owner is { } user && await store.HasSubscription(user, ct), "این آزمون در دسترس نیست.", 404, "exam_unavailable");
         var reason = await Unavailable(v, d, ct);
@@ -80,13 +80,13 @@ public sealed class CentExamService(ICentExamStore store, ICentMockAdmission adm
     }
     private async Task<CentExamVersion> Version(string id, CancellationToken ct)
     {
-        var row = (await store.Versions(ct)).SingleOrDefault(v => v.Id == id && v.Status is ("PUBLISHED" or "ARCHIVED"));
-        CentModule.Check(row is not null, "Exam version not found.", 404, "exam_unavailable"); return row!;
+        var row = await store.Version(id, ct);
+        CentModule.Check(row?.Status is "PUBLISHED" or "ARCHIVED", "Exam version not found.", 404, "exam_unavailable"); return row!;
     }
-    private static (ExamDefinition Definition, CentAdminExamDrafts.Draft? Draft) ReadDefinition(CentExamVersion row)
+    private async Task<(ExamDefinition Definition, CentAdminExamDrafts.Draft? Draft)> ReadDefinition(CentExamVersion row, CancellationToken ct)
     {
         if (!CentAdminExamDrafts.IsCustom(row.Id)) return (CentExamJson.Read<ExamDefinition>(row.DefinitionJson), null);
-        var draft = CentExamJson.Read<CentAdminExamDrafts.Draft>(row.DefinitionJson);
+        var draft = await CentAdminExamDrafts.LoadSummary(row, store.VersionSections, store.VersionQuestionCounts, ct);
         return (CentAdminExamDrafts.Definition(row, draft), draft);
     }
 
@@ -116,7 +116,13 @@ public sealed class CentExamService(ICentExamStore store, ICentMockAdmission adm
             var row = await Version(input.ExamVersionId, ct);
             CentModule.Check(row.ConfigurationRevision == input.ConfigurationRevision,
                 "Configuration changed; select a current configuration.", 409, "configuration_changed");
-            var (d, draft) = ReadDefinition(row);
+            CentModule.Check(!CentAdminExamDrafts.IsCustom(row.Id) ||
+                (row.ExamKind ?? CentAdminExamDrafts.ReadDraft(row).Template?.Kind) != "diagnostic",
+                "آزمون تعیین سطح را از صفحهٔ تعیین سطح شروع کنید.", 409, "use_placement_exam");
+            var draft = CentAdminExamDrafts.IsCustom(row.Id)
+                ? await CentAdminExamDrafts.LoadDraft(row, store.VersionSections, store.VersionQuestions, store.BankQuestions, ct)
+                : null;
+            var d = draft is null ? CentExamJson.Read<ExamDefinition>(row.DefinitionJson) : CentAdminExamDrafts.Definition(row, draft);
             CentModule.Check(row.Id == d.ExamVersionId && row.ConfigurationRevision == d.ConfigurationRevision &&
                 row.SyllabusRevisionId == d.SyllabusRevisionId && row.ContentReleaseId == d.ContentReleaseId,
                 "Definition metadata does not match its immutable payload.", 409, "exam_unavailable");
@@ -126,8 +132,9 @@ public sealed class CentExamService(ICentExamStore store, ICentMockAdmission adm
                     "برای شروع این آزمون اشتراک فعال لازم است.", 403, "exam_access_required");
                 if (CentAdminExamDrafts.StorePrice(row, draft).Price > 0 || row.PackageOnly)
                     await store.AuthorizePaidStart(owner, row.Id, input.RequestId, ct);
-                var resolved = await CentAdminExamDrafts.Resolve(draft, store.BankQuestions, ct);
-                var bankRun = CentExamAssembly.Assemble(owner, input.RequestId, d, CentAdminExamDrafts.Manifest(d, resolved),
+                CentModule.Check((await store.Version(row.Id, ct))?.Revision == row.Revision,
+                    "Exam configuration changed; reload before starting.", 409, "configuration_changed");
+                var bankRun = CentExamAssembly.Assemble(owner, input.RequestId, d, CentAdminExamDrafts.Manifest(d, draft),
                     CentAdminExamDrafts.BankPolicy, now, bankExam: true);
                 return (bankRun, new StartedMockExam(true, State(bankRun, now)));
             }
@@ -150,10 +157,10 @@ public sealed class CentExamService(ICentExamStore store, ICentMockAdmission adm
             return (object)new { receipt, currentState = State(run, now),
                 resultPath = run.Mock.Status is "COMPLETED" or "EXPIRED" ? $"/api/cent/v1/assessment/mock-attempts/{id}/result" : null };
         }, ct);
-    public Task<object> Result(Guid owner, Guid id, CancellationToken ct) => store.Execute(owner, id, (run, now) => {
-        CentExamEngine.Reconcile(run, now);
-        CentModule.Check(run.Mock.ResultJson is not null, "The attempt is not finalized.", 409, "attempt_not_finalized");
-        var result = CentExamJson.Read<ExamResult>(run.Mock.ResultJson!);
+    public async Task<object> Result(Guid owner, Guid id, CancellationToken ct)
+    {
+        var (resultJson, versionId, requestId) = await FinalizedAttempt(owner, id, ct);
+        var result = CentExamJson.Read<ExamResult>(resultJson);
         // Flatten counts according to A6; ResultJson is retained verbatim and never recomputed.
         var json = JsonSerializer.SerializeToNode(result, CentExamJson.Options)!.AsObject();
         json.Remove("totals");
@@ -161,20 +168,23 @@ public sealed class CentExamService(ICentExamStore store, ICentMockAdmission adm
         json["comparability"] = JsonSerializer.SerializeToNode(new { signatureId = (string?)null,
             eligibleForCompletedTrend = false, caveat = "Uncalibrated Itatest practice forms; no official equivalence. Comparison cohort is not approved." }, CentExamJson.Options);
         if (result.ResultBasis is null) json["scoreUnavailableReason"] = "no_score_policy";
-        return (object)json;
-    }, ct);
+        json["canReview"] = await store.IsPaidAttempt(owner, versionId, requestId, ct);
+        return json;
+    }
+
+    private Task<(string ResultJson, string VersionId, Guid RequestId)> FinalizedAttempt(Guid owner, Guid id, CancellationToken ct) =>
+        store.Execute(owner, id, (run, now) => {
+            CentExamEngine.Reconcile(run, now);
+            CentModule.Check(run.Mock.ResultJson is not null, "The attempt is not finalized.", 409, "attempt_not_finalized");
+            return (run.Mock.ResultJson!, run.Mock.ExamVersionId, run.Attempt.RequestId);
+        }, ct);
+
     public async Task<object> Review(Guid owner, Guid id, CancellationToken ct)
     {
         // Lookup/terminal guard precedes policy authorization: foreign resources always 404.
-        await store.Execute(owner, id, (run, now) => {
-            CentExamEngine.Reconcile(run, now);
-            CentModule.Check(run.Mock.ResultJson is not null, "The attempt is not finalized.", 409, "attempt_not_finalized");
-            return true;
-        }, ct);
-        return await AuthorizedReview(owner, id, ct);
-    }
-    private async Task<object> AuthorizedReview(Guid owner, Guid id, CancellationToken ct)
-    {
+        var (_, versionId, requestId) = await FinalizedAttempt(owner, id, ct);
+        CentModule.Check(await store.IsPaidAttempt(owner, versionId, requestId, ct),
+            "Answer review requires a paid entry for this attempt.", 403, "exam_review_payment_required");
         await admission.AuthorizeReview(owner, id, ct);
         return await store.Execute(owner, id, (run, now) => {
             var rules = run.Rules;

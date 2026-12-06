@@ -7,6 +7,11 @@ public sealed class CentExamVersion
     public string Id { get; set; } = "";
     public string ConfigurationRevision { get; set; } = "";
     public string DefinitionJson { get; set; } = "";
+    public string? Title { get; set; }
+    public string? ExamKind { get; set; }
+    public int? DurationMinutes { get; set; }
+    public int? TemplateRevision { get; set; }
+    public bool? SubscriptionOnly { get; set; }
     public string Status { get; set; } = "DRAFT";
     public bool AvailableForNewStarts { get; set; }
     public string? SyllabusRevisionId { get; set; }
@@ -15,6 +20,23 @@ public sealed class CentExamVersion
     public long? StorePriceRial { get; set; }
     public long? StoreDiscountPriceRial { get; set; }
     public bool PackageOnly { get; set; }
+}
+public sealed class CentExamVersionQuestion
+{
+    public string ExamVersionId { get; set; } = "";
+    public int Position { get; set; }
+    public Guid? QuestionId { get; set; }
+    public string? LegacyQuestionJson { get; set; }
+}
+public sealed class CentExamVersionSection
+{
+    public string ExamVersionId { get; set; } = "";
+    public int Position { get; set; }
+    public string SubjectId { get; set; } = "";
+    public int DurationMinutes { get; set; }
+    public int? RequiredQuestionCount { get; set; }
+    public string? Topic { get; set; }
+    public Guid? TopicId { get; set; }
 }
 public sealed class CentSyllabusRevision
 {
@@ -106,13 +128,33 @@ public static class CentExamModel
             e.ToTable("cent_exam_versions"); e.HasKey(x => x.Id);
             e.Property(x => x.Id).HasMaxLength(100); e.Property(x => x.ConfigurationRevision).HasMaxLength(100);
             e.Property(x => x.Status).HasMaxLength(24); e.Property(x => x.Revision).IsConcurrencyToken();
+            e.Property(x => x.Title).HasMaxLength(256); e.Property(x => x.ExamKind).HasMaxLength(16);
             e.Property(x => x.SyllabusRevisionId).HasMaxLength(100); e.Property(x => x.ContentReleaseId).HasMaxLength(100);
             e.HasIndex(x => x.ConfigurationRevision).IsUnique();
+            e.HasIndex(x => x.ExamKind).IsUnique().HasDatabaseName(CentAdminExamDrafts.ActiveDiagnosticIndex)
+                .HasFilter("[ExamKind] = 'diagnostic' AND [Status] = 'PUBLISHED' AND [AvailableForNewStarts] = 1");
             e.HasOne<CentSyllabusRevision>().WithMany().HasForeignKey(x => x.SyllabusRevisionId).OnDelete(DeleteBehavior.NoAction);
             e.HasOne<CentExamContentRelease>().WithMany().HasForeignKey(x => x.ContentReleaseId).OnDelete(DeleteBehavior.NoAction);
             foreach (var d in new[] { CentExamBlueprints.Historical, CentExamBlueprints.Current })
                 e.HasData(new CentExamVersion { Id = d.ExamVersionId, ConfigurationRevision = d.ConfigurationRevision,
                     DefinitionJson = CentExamJson.Write(d), Status = "PUBLISHED" });
+        });
+        b.Entity<CentExamVersionQuestion>(e => {
+            e.ToTable("cent_exam_version_questions", t => t.HasCheckConstraint("CK_cent_exam_version_question_source",
+                "([QuestionId] IS NOT NULL AND [LegacyQuestionJson] IS NULL) OR ([QuestionId] IS NULL AND [LegacyQuestionJson] IS NOT NULL)"));
+            e.HasKey(x => new { x.ExamVersionId, x.Position });
+            e.Property(x => x.ExamVersionId).HasMaxLength(100);
+            e.HasOne<CentExamVersion>().WithMany().HasForeignKey(x => x.ExamVersionId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne<CentQuestion>().WithMany().HasForeignKey(x => x.QuestionId).OnDelete(DeleteBehavior.NoAction);
+        });
+        b.Entity<CentExamVersionSection>(e => {
+            e.ToTable("cent_exam_version_sections", t => t.HasCheckConstraint("CK_cent_exam_version_section_limits",
+                "[DurationMinutes] > 0 AND ([RequiredQuestionCount] IS NULL OR [RequiredQuestionCount] > 0)"));
+            e.HasKey(x => new { x.ExamVersionId, x.Position });
+            e.Property(x => x.ExamVersionId).HasMaxLength(100);
+            e.Property(x => x.SubjectId).HasMaxLength(24);
+            e.Property(x => x.Topic).HasMaxLength(500);
+            e.HasOne<CentExamVersion>().WithMany().HasForeignKey(x => x.ExamVersionId).OnDelete(DeleteBehavior.Cascade);
         });
         b.Entity<CentMockAttempt>(e => {
             e.ToTable("cent_mock_attempts"); e.HasKey(x => x.AttemptId);

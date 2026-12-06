@@ -1643,6 +1643,13 @@ namespace Cent.Module.Migrations
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<int?>("DurationMinutes")
+                        .HasColumnType("int");
+
+                    b.Property<string>("ExamKind")
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
                     b.Property<bool>("PackageOnly")
                         .HasColumnType("bit");
 
@@ -1661,9 +1668,19 @@ namespace Cent.Module.Migrations
                     b.Property<long?>("StorePriceRial")
                         .HasColumnType("bigint");
 
+                    b.Property<bool?>("SubscriptionOnly")
+                        .HasColumnType("bit");
+
                     b.Property<string>("SyllabusRevisionId")
                         .HasMaxLength(100)
                         .HasColumnType("nvarchar(100)");
+
+                    b.Property<int?>("TemplateRevision")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Title")
+                        .HasMaxLength(256)
+                        .HasColumnType("nvarchar(256)");
 
                     b.HasKey("Id");
 
@@ -1671,6 +1688,11 @@ namespace Cent.Module.Migrations
                         .IsUnique();
 
                     b.HasIndex("ContentReleaseId");
+
+                    b.HasIndex("ExamKind")
+                        .IsUnique()
+                        .HasDatabaseName("UX_cent_exam_versions_active_diagnostic")
+                        .HasFilter("[ExamKind] = 'diagnostic' AND [Status] = 'PUBLISHED' AND [AvailableForNewStarts] = 1");
 
                     b.HasIndex("SyllabusRevisionId");
 
@@ -1696,6 +1718,66 @@ namespace Cent.Module.Migrations
                             PackageOnly = false,
                             Revision = 1,
                             Status = "PUBLISHED"
+                        });
+                });
+
+            modelBuilder.Entity("Cent.Module.Exams.CentExamVersionQuestion", b =>
+                {
+                    b.Property<string>("ExamVersionId")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<int>("Position")
+                        .HasColumnType("int");
+
+                    b.Property<string>("LegacyQuestionJson")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<Guid?>("QuestionId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("ExamVersionId", "Position");
+
+                    b.HasIndex("QuestionId");
+
+                    b.ToTable("cent_exam_version_questions", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_cent_exam_version_question_source", "([QuestionId] IS NOT NULL AND [LegacyQuestionJson] IS NULL) OR ([QuestionId] IS NULL AND [LegacyQuestionJson] IS NOT NULL)");
+                        });
+                });
+
+            modelBuilder.Entity("Cent.Module.Exams.CentExamVersionSection", b =>
+                {
+                    b.Property<string>("ExamVersionId")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<int>("Position")
+                        .HasColumnType("int");
+
+                    b.Property<int>("DurationMinutes")
+                        .HasColumnType("int");
+
+                    b.Property<int?>("RequiredQuestionCount")
+                        .HasColumnType("int");
+
+                    b.Property<string>("SubjectId")
+                        .IsRequired()
+                        .HasMaxLength(24)
+                        .HasColumnType("nvarchar(24)");
+
+                    b.Property<string>("Topic")
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.Property<Guid?>("TopicId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("ExamVersionId", "Position");
+
+                    b.ToTable("cent_exam_version_sections", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_cent_exam_version_section_limits", "[DurationMinutes] > 0 AND ([RequiredQuestionCount] IS NULL OR [RequiredQuestionCount] > 0)");
                         });
                 });
 
@@ -2215,6 +2297,29 @@ namespace Cent.Module.Migrations
                         .WithMany()
                         .HasForeignKey("SyllabusRevisionId")
                         .OnDelete(DeleteBehavior.NoAction);
+                });
+
+            modelBuilder.Entity("Cent.Module.Exams.CentExamVersionQuestion", b =>
+                {
+                    b.HasOne("Cent.Module.Exams.CentExamVersion", null)
+                        .WithMany()
+                        .HasForeignKey("ExamVersionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Cent.Module.CentQuestion", null)
+                        .WithMany()
+                        .HasForeignKey("QuestionId")
+                        .OnDelete(DeleteBehavior.NoAction);
+                });
+
+            modelBuilder.Entity("Cent.Module.Exams.CentExamVersionSection", b =>
+                {
+                    b.HasOne("Cent.Module.Exams.CentExamVersion", null)
+                        .WithMany()
+                        .HasForeignKey("ExamVersionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("Cent.Module.Exams.CentMockAttempt", b =>

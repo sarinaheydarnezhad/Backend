@@ -305,7 +305,8 @@ public sealed class SubjectCommerceTests
             ExamVersionIdsJson = JsonSerializer.Serialize(new[] { id }) };
         f.Db.AddRange(question, version, package);
         await f.Db.SaveChangesAsync();
-        var store = new CentExamStore(f.Db, TimeProvider.System);
+        var clock = new ExamClock { Now = DateTimeOffset.UtcNow };
+        var store = new CentExamStore(f.Db, clock);
         var access = new CentAccess(f.Db);
         var service = new CentExamService(store, new ExistingCentMockAdmission(access));
         var request = new StartMockExam(Guid.NewGuid(), id, id);
@@ -336,11 +337,16 @@ public sealed class SubjectCommerceTests
         Assert.NotNull(credit.ExpiresAtUtc);
         Assert.True(await access.HasSubject(f.Owner.Id, "math", default));
         var examRequest = request with { RequestId = credit.Id };
-        Assert.True((await service.Start(f.Owner.Id, examRequest, default)).Created);
+        var started = await service.Start(f.Owner.Id, examRequest, default);
+        Assert.True(started.Created);
         Assert.False((await service.Start(f.Owner.Id, examRequest, default)).Created);
         Assert.Equal(1, await f.Db.Attempts.CountAsync(attempt => attempt.RequestId == credit.Id));
         Assert.Equal("exam_payment_required", (await Assert.ThrowsAsync<CentException>(() =>
             service.Start(f.Owner.Id, request, default))).Code);
+        var attemptId = AsJson(started.State).GetProperty("attemptId").GetGuid();
+        clock.Now = new DateTimeOffset(credit.ExpiresAtUtc!.Value, TimeSpan.Zero).AddDays(1);
+        Assert.True(AsJson(await service.Result(f.Owner.Id, attemptId, default)).GetProperty("canReview").GetBoolean());
+        Assert.Single(AsJson(await service.Review(f.Owner.Id, attemptId, default)).GetProperty("questions").EnumerateArray());
     }
 
     [Fact]
@@ -381,11 +387,12 @@ public sealed class SubjectCommerceTests
         Assert.Equal("PENDING", (await f.Db.Orders.SingleAsync()).Status);
     }
     [Fact]
-    public async Task New_Practice_denies_unowned_subject_and_keeps_legacy_diagnostic_available()
+    public async Task New_Practice_denies_unowned_subject_and_placement_requires_a_published_exam()
     {
         await using var f = await Fixture.Create(); var p = new CentPractice(f.Db, new CentAccess(f.Db));
         Assert.Equal("access_required", (await Assert.ThrowsAsync<CentException>(() => p.Start(f.Owner.Id, "practice", Guid.NewGuid(), default, "reading", null, "passage-v1"))).Code);
-        Assert.NotNull(await p.Start(f.Owner.Id, "diagnostic", Guid.NewGuid(), default, "math"));
+        Assert.Equal("exam_not_ready", (await Assert.ThrowsAsync<CentException>(() =>
+            p.Start(f.Owner.Id, "diagnostic", Guid.NewGuid(), default, "math"))).Code);
         var order = await f.Order(["reading"]); await f.Pay(order);
         Assert.NotNull(await p.Start(f.Owner.Id, "practice", Guid.NewGuid(), default, "reading", null, "passage-v1"));
     }

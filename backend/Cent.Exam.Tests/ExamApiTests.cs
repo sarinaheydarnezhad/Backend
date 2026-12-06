@@ -114,6 +114,12 @@ public sealed class ExamApiTests
         Assert.Equal("PUBLISHED", result.GetProperty("status").GetString());
         Assert.True(result.GetProperty("availableForNewStarts").GetBoolean());
         Assert.True(version.AvailableForNewStarts);
+        var adminVersion = $"/api/cent/v1/admin/exam-versions/{version.Id}";
+        (await http.PostAsJsonAsync(adminVersion + "/archive", new { })).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Conflict, (await http.PostAsJsonAsync(adminVersion + "/publish", new { })).StatusCode);
+        var restored = await Json(await http.PostAsJsonAsync(adminVersion + "/unarchive", new { }));
+        Assert.Equal("PUBLISHED", restored.GetProperty("status").GetString());
+        Assert.True(restored.GetProperty("availableForNewStarts").GetBoolean());
         var question = fixture.Store.Questions[0];
         var editPath = $"/api/cent/v1/admin/assessment-drafts/questions/{question.Id}";
         var options = CentExamJson.Read<string[]>(question.OptionsJson);
@@ -213,15 +219,20 @@ public sealed class ExamApiTests
         var result = await Json(await http.GetAsync(path + "/result"));
         Assert.Equal("EXPIRED", result.GetProperty("status").GetString()); Assert.Equal("0.00", result.GetProperty("rawScore").GetString());
         Assert.Equal(65, result.GetProperty("unansweredCount").GetInt32()); Assert.Equal(JsonValueKind.Null, result.GetProperty("officialNormalisedScore").ValueKind);
-        var review = await Json(await http.GetAsync(path + "/review"));
-        Assert.Equal(65, review.GetProperty("questions").GetArrayLength()); Assert.Equal(1, review.GetProperty("passages").GetArrayLength());
-        Assert.True(review.GetProperty("questions")[0].TryGetProperty("correctOptionId", out _));
+        Assert.False(result.GetProperty("canReview").GetBoolean());
+        var denied = await http.GetAsync(path + "/review");
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        var error = await Json(denied);
+        Assert.Equal("exam_review_payment_required", error.GetProperty("code").GetString());
+        Assert.False(error.TryGetProperty("questions", out _));
     }
     [Fact]
     public async Task Full_student_lifecycle_history_and_owner_review_use_frozen_server_results()
     {
         var f = new ExamFixture(); var (app, client) = await Host(f); await using var host = app; using var http = client;
-        var id = await f.Start(); http.DefaultRequestHeaders.Authorization = new("Bearer", f.Owner.ToString());
+        var requestId = Guid.NewGuid();
+        f.Store.PaidEntries.Add((f.Owner, f.Definition.ExamVersionId, requestId));
+        var id = await f.Start(requestId); http.DefaultRequestHeaders.Authorization = new("Bearer", f.Owner.ToString());
         var path = $"/api/cent/v1/assessment/mock-attempts/{id}";
         for (var sectionIndex = 0; sectionIndex < 6; sectionIndex++) {
             var state = await Json(await http.GetAsync(path));
@@ -246,6 +257,7 @@ public sealed class ExamApiTests
         }
         var result = await Json(await http.GetAsync(path + "/result"));
         Assert.Equal("COMPLETED", result.GetProperty("status").GetString());
+        Assert.True(result.GetProperty("canReview").GetBoolean());
         Assert.Equal("0.75", result.GetProperty("rawScore").GetString());
         Assert.Equal(1, result.GetProperty("correctCount").GetInt32()); Assert.Equal(1, result.GetProperty("incorrectCount").GetInt32()); Assert.Equal(63, result.GetProperty("unansweredCount").GetInt32());
         Assert.Equal("50.00", result.GetProperty("accuracy").GetProperty("displayPercent").GetString());
@@ -264,7 +276,9 @@ public sealed class ExamApiTests
     public async Task Timeout_feedback_keeps_saved_answers_and_raw_score_after_browser_absence()
     {
         var f = new ExamFixture(); var (app, client) = await Host(f); await using var host = app; using var http = client;
-        var id = await f.Start(); var run = f.Store.Runs[id];
+        var requestId = Guid.NewGuid();
+        f.Store.PaidEntries.Add((f.Owner, f.Definition.ExamVersionId, requestId));
+        var id = await f.Start(requestId); var run = f.Store.Runs[id];
         http.DefaultRequestHeaders.Authorization = new("Bearer", f.Owner.ToString());
         var path = $"/api/cent/v1/assessment/mock-attempts/{id}";
         await http.PutAsJsonAsync(path + "/answers", new { commandId = Guid.NewGuid(), sectionId = run.Sections[0].Id, expectedRevision = 1, questionId = run.Questions[0].QuestionId, selectedOptionId = "b" });

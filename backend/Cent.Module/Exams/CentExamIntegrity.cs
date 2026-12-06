@@ -15,6 +15,13 @@ public static class CentExamIntegrity
                 throw new InvalidOperationException("Published exam evidence and receipts are immutable; create another revision.");
             if (entry.Entity is CentExamVersion && entry.OriginalValues.GetValue<string>(nameof(CentExamVersion.Status)) != "DRAFT") {
                 var version = (CentExamVersion)entry.Entity;
+                if (entry.OriginalValues.GetValue<string>(nameof(CentExamVersion.Status)) == "TEMPLATE") {
+                    if (entry.State == EntityState.Deleted || version.Status != "TEMPLATE" || version.AvailableForNewStarts ||
+                        entry.Properties.Any(p => p.IsModified && p.Metadata.Name is not
+                            (nameof(CentExamVersion.Revision) or nameof(CentExamVersion.DefinitionJson) or nameof(CentExamVersion.ExamKind))))
+                        throw new InvalidOperationException("Only the settings of an exam template can be changed.");
+                    continue;
+                }
                 if (version.Status is not ("PUBLISHED" or "ARCHIVED") ||
                     (version.Status == "ARCHIVED" && version.AvailableForNewStarts))
                     throw new InvalidOperationException("A published definition cannot become an editable draft or an active archive.");

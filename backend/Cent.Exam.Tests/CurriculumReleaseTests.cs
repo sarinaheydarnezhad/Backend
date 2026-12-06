@@ -12,7 +12,7 @@ public sealed class CurriculumReleaseTests
 {
     private static Corpus Package() => CentCurriculumImporter.Bundled();
     [Fact]
-    public async Task Mock_admission_preserves_existing_access_and_terminal_review_after_expiry()
+    public async Task Mock_admission_preserves_subscription_entry_without_unlocking_answer_review()
     {
         using var connection = new SqliteConnection("Data Source=:memory:"); await connection.OpenAsync();
         using var db = new ReleaseTestContext(new DbContextOptionsBuilder<CentDbContext>().UseSqlite(connection).Options);
@@ -32,7 +32,9 @@ public sealed class CurriculumReleaseTests
         await Assert.ThrowsAsync<CentException>(() => admission.AuthorizeStart(user.Id, CentExamBlueprints.Current, default));
         var fixture = new ExamFixture(); var id = await fixture.Start(); fixture.Clock.Now = fixture.Clock.Now.AddMinutes(141);
         var service = new CentExamService(fixture.Store, admission);
-        Assert.NotNull(await service.Review(fixture.Owner, id, default));
+        Assert.NotNull(await service.Result(fixture.Owner, id, default));
+        Assert.Equal("exam_review_payment_required",
+            (await Assert.ThrowsAsync<CentException>(() => service.Review(fixture.Owner, id, default))).Code);
         Assert.Equal(404, (await Assert.ThrowsAsync<CentException>(() => service.Review(Guid.NewGuid(), id, default))).Status);
     }
     [Fact]
@@ -183,7 +185,7 @@ public sealed class CurriculumReleaseTests
         Assert.Throws<InvalidOperationException>(() => CentCurriculumImporter.Validate(p));
     }
     [Fact]
-    public async Task Versioned_Practice_keeps_context_on_retry_and_legacy_diagnostic_remains_flat()
+    public async Task Versioned_Practice_keeps_context_on_retry()
     {
         using var connection = new SqliteConnection("Data Source=:memory:"); await connection.OpenAsync();
         using var db = new ReleaseTestContext(new DbContextOptionsBuilder<CentDbContext>().UseSqlite(connection).Options);
@@ -210,9 +212,6 @@ public sealed class CurriculumReleaseTests
         Assert.DoesNotContain("correctAnswer", started.GetRawText()); Assert.DoesNotContain("explanation", started.GetRawText());
         Assert.Equal(started.GetRawText(), AsJson(await practice.Start(user.Id, "practice", request, default, "reading", topic, "passage-v1")).GetRawText());
         await Assert.ThrowsAsync<CentException>(() => practice.Start(user.Id, "practice", request, default, "reading", topic));
-        var legacy = AsJson(await practice.Start(user.Id, "diagnostic", Guid.NewGuid(), default, "math"));
-        Assert.Empty(legacy.GetProperty("passages").EnumerateArray());
-        Assert.All(legacy.GetProperty("questions").EnumerateArray(), q => Assert.Equal(4, q.GetProperty("options").GetArrayLength()));
         var id = started.GetProperty("id").GetGuid();
         var keys = await db.Questions.ToDictionaryAsync(q => q.Id, q => q.CorrectAnswer);
         var outcome = AsJson(await practice.Submit(user.Id, id, questions.ToDictionary(q => q.GetProperty("id").GetGuid(), q => (int?)keys[q.GetProperty("id").GetGuid()]), default));
@@ -230,7 +229,7 @@ public sealed class CurriculumReleaseTests
         await Assert.ThrowsAsync<CentException>(() => practice.Result(Guid.NewGuid(), id, default));
     }
     [Fact]
-    public async Task Diagnostic_uses_only_selected_topics_and_retries_the_same_topic_set()
+    public async Task Diagnostic_uses_only_saved_exam_questions_in_section_order_and_retries_the_same_selection()
     {
         using var connection = new SqliteConnection("Data Source=:memory:");
         await connection.OpenAsync();
@@ -238,33 +237,51 @@ public sealed class CurriculumReleaseTests
         await db.Database.EnsureCreatedAsync();
         var user = new CentUser { Email = "placement@example.invalid", NormalizedEmail = "PLACEMENT@EXAMPLE.INVALID" };
         db.Users.Add(user);
-        var topics = new List<CentTopic>();
-        foreach (var course in new[] { "math", "physics" }) {
-            var source = new CentSource { Id = Guid.NewGuid(), CourseCode = course, ImportKey = course };
-            var chapter = new CentChapter { Id = Guid.NewGuid(), CourseCode = course, SourceId = source.Id, ImportKey = course };
-            db.AddRange(new CentCourse { Code = course }, source, chapter);
-            foreach (var number in new[] { 1, 2 }) {
-                var name = $"{course}-{number}";
-                var topic = new CentTopic { Id = Guid.NewGuid(), CourseCode = course, ChapterId = chapter.Id, ImportKey = name, Title = name };
-                topics.Add(topic);
-                db.AddRange(topic, new CentQuestion { Subject = course, Topic = name, TopicId = topic.Id, Text = name,
-                    OptionsJson = """["A","B"]""", Kind = "diagnostic", Active = true });
-            }
-        }
+        db.AddRange(new[] { "math", "physics", "reading", "chemistry" }.Select(code => new CentCourse { Code = code, Title = code }));
+        CentQuestion Item(string course, string text, bool active = false) => new() {
+            Subject = course, Text = text, Topic = course, Kind = "diagnostic", Active = active, OptionsJson = """["A","B"]"""
+        };
+        var math = Item("math", "Saved math");
+        var physicsFirst = Item("physics", "First physics question");
+        var physicsSecond = Item("physics", "Second physics question");
+        var reading = Item("reading", "Saved reading");
+        db.AddRange(math, physicsFirst, physicsSecond, reading, Item("math", "Unlinked math", true), Item("chemistry", "Outside exam", true));
         await db.SaveChangesAsync();
         var practice = new CentPractice(db, new CentAccess(db));
-        var request = Guid.NewGuid();
-        var first = topics[0];
-        var second = topics[2];
-        var result = JsonSerializer.SerializeToElement(await practice.Start(user.Id, "diagnostic", request, default,
-            topicIds: [first.Id, second.Id]), CentExamJson.Options);
-        var labels = result.GetProperty("questions").EnumerateArray().Select(q => q.GetProperty("topic").GetString()).Order();
-        Assert.Equal(new[] { first.Title, second.Title }, labels);
-        var retry = JsonSerializer.SerializeToElement(await practice.Start(user.Id, "diagnostic", request, default,
-            topicIds: [second.Id, first.Id, first.Id]), CentExamJson.Options);
-        Assert.Equal(result.GetRawText(), retry.GetRawText());
-        await Assert.ThrowsAsync<CentException>(() => practice.Start(user.Id, "diagnostic", request, default, topicIds: [first.Id, topics[1].Id]));
-        await Assert.ThrowsAsync<CentException>(() => practice.Start(user.Id, "diagnostic", Guid.NewGuid(), default, "math", topicIds: [first.Id, second.Id]));
+        Assert.Equal("exam_not_ready", (await Assert.ThrowsAsync<CentException>(() =>
+            practice.Start(user.Id, "diagnostic", Guid.NewGuid(), default))).Code);
+
+        var versionId = $"custom-{Guid.NewGuid():N}";
+        var version = new CentExamVersion { Id = versionId, ConfigurationRevision = versionId, Status = "PUBLISHED",
+            AvailableForNewStarts = true, Title = "Published placement", ExamKind = "diagnostic", TemplateRevision = 1, DefinitionJson = "{}" };
+        db.ExamVersions.Add(version);
+        db.AddRange(new CentExamVersionSection { ExamVersionId = versionId, SubjectId = "physics", Position = 0, DurationMinutes = 11 },
+            new CentExamVersionSection { ExamVersionId = versionId, SubjectId = "math", Position = 1, DurationMinutes = 7 },
+            new CentExamVersionSection { ExamVersionId = versionId, SubjectId = "reading", Position = 2, DurationMinutes = 12 });
+        db.AddRange(new[] { physicsFirst, physicsSecond, math, reading }
+            .Select((q, position) => new CentExamVersionQuestion { ExamVersionId = versionId, Position = position, QuestionId = q.Id }));
+        await db.SaveChangesAsync();
+
+        var courseRequest = Guid.NewGuid();
+        async Task<JsonElement> Start(Guid request, string[]? chosen = null) =>
+            JsonSerializer.SerializeToElement(await practice.Start(user.Id, "diagnostic", request, default,
+                courses: chosen, versionId: versionId), CentExamJson.Options);
+        static IEnumerable<Guid> Questions(JsonElement attempt) => attempt.GetProperty("questions").EnumerateArray().Select(q => q.GetProperty("id").GetGuid());
+        var courseAttempt = await Start(courseRequest, ["math", "physics"]);
+        Assert.Equal(new[] { physicsFirst.Id, physicsSecond.Id, math.Id }, Questions(courseAttempt));
+        Assert.Equal(18, (courseAttempt.GetProperty("expiresAt").GetDateTimeOffset() - courseAttempt.GetProperty("createdAt").GetDateTimeOffset()).TotalMinutes);
+        Assert.Equal(new[] { physicsFirst.Id, physicsSecond.Id, math.Id, reading.Id }, Questions(await Start(Guid.NewGuid())));
+        Assert.Equal(new[] { math.Id }, Questions(await Start(Guid.NewGuid(), ["math"])));
+        var courseRetry = await Start(courseRequest, ["physics", "math", "math"]);
+        Assert.Equal(courseAttempt.GetRawText(), courseRetry.GetRawText());
+        Assert.Equal(409, (await Assert.ThrowsAsync<CentException>(() =>
+            Start(courseRequest, ["math", "chemistry"]))).Status);
+        Assert.Equal(400, (await Assert.ThrowsAsync<CentException>(() =>
+            Start(Guid.NewGuid(), ["math", "chemistry"]))).Status);
+        version.Status = "ARCHIVED"; version.AvailableForNewStarts = false;
+        await db.SaveChangesAsync();
+        Assert.Equal(courseAttempt.GetRawText(), (await Start(courseRequest, ["math", "physics"])).GetRawText());
+        Assert.Equal("exam_not_ready", (await Assert.ThrowsAsync<CentException>(() => Start(Guid.NewGuid()))).Code);
     }
 
     [Fact]

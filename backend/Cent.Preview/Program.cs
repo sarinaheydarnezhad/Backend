@@ -145,7 +145,42 @@ using (var scope = app.Services.CreateScope()) {
         await db.Database.ExecuteSqlRawAsync("ALTER TABLE cent_exam_versions ADD COLUMN StorePriceRial INTEGER NULL");
     if (!examColumns.Contains("StoreDiscountPriceRial"))
         await db.Database.ExecuteSqlRawAsync("ALTER TABLE cent_exam_versions ADD COLUMN StoreDiscountPriceRial INTEGER NULL");
+    if (!examColumns.Contains("Title"))
+        await db.Database.ExecuteSqlRawAsync("ALTER TABLE cent_exam_versions ADD COLUMN Title TEXT NULL");
+    if (!examColumns.Contains("ExamKind"))
+        await db.Database.ExecuteSqlRawAsync("ALTER TABLE cent_exam_versions ADD COLUMN ExamKind TEXT NULL");
+    if (!examColumns.Contains("DurationMinutes"))
+        await db.Database.ExecuteSqlRawAsync("ALTER TABLE cent_exam_versions ADD COLUMN DurationMinutes INTEGER NULL");
+    if (!examColumns.Contains("SubscriptionOnly"))
+        await db.Database.ExecuteSqlRawAsync("ALTER TABLE cent_exam_versions ADD COLUMN SubscriptionOnly INTEGER NULL");
+    if (!examColumns.Contains("TemplateRevision"))
+        await db.Database.ExecuteSqlRawAsync("ALTER TABLE cent_exam_versions ADD COLUMN TemplateRevision INTEGER NULL");
     await db.Database.ExecuteSqlRawAsync("""
+        CREATE UNIQUE INDEX IF NOT EXISTS UX_cent_exam_versions_active_diagnostic
+            ON cent_exam_versions(ExamKind)
+            WHERE ExamKind = 'diagnostic' AND Status = 'PUBLISHED' AND AvailableForNewStarts = 1;
+        CREATE TABLE IF NOT EXISTS cent_exam_version_sections (
+            ExamVersionId TEXT NOT NULL REFERENCES cent_exam_versions(Id) ON DELETE CASCADE,
+            Position INTEGER NOT NULL,
+            SubjectId TEXT NOT NULL,
+            DurationMinutes INTEGER NOT NULL,
+            RequiredQuestionCount INTEGER NULL,
+            Topic TEXT NULL,
+            TopicId TEXT NULL,
+            PRIMARY KEY (ExamVersionId, Position),
+            CHECK (DurationMinutes > 0 AND (RequiredQuestionCount IS NULL OR RequiredQuestionCount > 0))
+        );
+        CREATE TABLE IF NOT EXISTS cent_exam_version_questions (
+            ExamVersionId TEXT NOT NULL REFERENCES cent_exam_versions(Id) ON DELETE CASCADE,
+            Position INTEGER NOT NULL,
+            QuestionId TEXT NULL REFERENCES cent_questions(Id),
+            LegacyQuestionJson TEXT NULL,
+            PRIMARY KEY (ExamVersionId, Position),
+            CHECK ((QuestionId IS NOT NULL AND LegacyQuestionJson IS NULL) OR
+                   (QuestionId IS NULL AND LegacyQuestionJson IS NOT NULL))
+        );
+        CREATE INDEX IF NOT EXISTS IX_cent_exam_version_questions_QuestionId
+            ON cent_exam_version_questions(QuestionId);
         CREATE TABLE IF NOT EXISTS cent_package_exam_attempts (
             Id TEXT NOT NULL PRIMARY KEY,
             OrderId TEXT NOT NULL REFERENCES cent_orders(Id),

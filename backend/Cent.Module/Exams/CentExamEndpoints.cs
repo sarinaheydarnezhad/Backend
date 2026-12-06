@@ -73,6 +73,8 @@ public static class CentExamEndpoints
             CentModule.Check(row.Status == "DRAFT", "عنوان نسخه منتشرشده یا بایگانی‌شده قابل تغییر نیست.", 409);
             var definition = CentExamJson.Read<ExamDefinition>(row.DefinitionJson) with { Label = CentAdminManagement.Required(input.Title, 120, "عنوان آزمون") };
             definition.Validate();
+            row.Title = definition.Label;
+            row.DurationMinutes = definition.TotalDurationSeconds / 60;
             row.DefinitionJson = CentExamJson.Write(definition);
             row.Revision++;
             return await CentAdminManagement.Save(db, p, "UPDATE_EXAM_TITLE", Guid.Empty, ct);
@@ -102,6 +104,7 @@ public static class CentExamEndpoints
                 CentModule.Check(await db.SyllabusRevisions.AnyAsync(s => s.Id == syllabus, ct), "Unknown syllabus revision.");
             await ValidatePublication(input, p.UserId(), db, admission, ct);
             var row = new CentExamVersion { Id = input.ExamVersionId, ConfigurationRevision = input.ConfigurationRevision,
+                Title = input.Label, DurationMinutes = input.TotalDurationSeconds / 60,
                 DefinitionJson = CentExamJson.Write(input), SyllabusRevisionId = input.SyllabusRevisionId,
                 ContentReleaseId = input.ContentReleaseId, Status = "PUBLISHED", AvailableForNewStarts = true };
             db.ExamVersions.Add(row); CentAdminEndpoints.Audit(db, p, "PUBLISH_EXAM_VERSION", Guid.Empty);
@@ -109,6 +112,8 @@ public static class CentExamEndpoints
         });
         admin.MapPost("/{versionId}/publish", PublishVersion);
         admin.MapPost("/{versionId}/activate", PublishVersion); // Compatibility for older admin clients.
+        admin.MapPost("/{versionId}/unarchive", (string versionId, ClaimsPrincipal actor, CentDbContext db,
+            ICentMockAdmission admission, CancellationToken ct) => OpenVersion(versionId, actor, db, admission, restoring: true, ct));
         admin.MapPost("/{versionId}/archive", async (string versionId, ClaimsPrincipal p, CentDbContext db, CancellationToken ct) => {
             RequireOfficialVersion(versionId);
             var row = await db.ExamVersions.SingleOrDefaultAsync(v => v.Id == versionId, ct);
@@ -119,16 +124,20 @@ public static class CentExamEndpoints
         });
     }
 
-    private static async Task<IResult> PublishVersion(string versionId, ClaimsPrincipal actor, CentDbContext db,
-        ICentMockAdmission admission, CancellationToken ct)
+    private static Task<IResult> PublishVersion(string versionId, ClaimsPrincipal actor, CentDbContext db,
+        ICentMockAdmission admission, CancellationToken ct) => OpenVersion(versionId, actor, db, admission, restoring: false, ct);
+
+    private static async Task<IResult> OpenVersion(string versionId, ClaimsPrincipal actor, CentDbContext db,
+        ICentMockAdmission admission, bool restoring, CancellationToken ct)
     {
         RequireOfficialVersion(versionId);
         var row = await db.ExamVersions.SingleOrDefaultAsync(v => v.Id == versionId, ct);
-        CentModule.Check(row is not null && row.Status is "DRAFT" or "PUBLISHED",
-            "Only a draft or published exam version can be opened.", 409, "exam_unavailable");
-        if (row!.Status == "PUBLISHED" && row.AvailableForNewStarts)
+        if (row is { Status: "PUBLISHED", AvailableForNewStarts: true })
             return Results.Ok(new { row.Id, row.Status, row.AvailableForNewStarts });
-        var definition = CentExamJson.Read<ExamDefinition>(row.DefinitionJson);
+        CentModule.Check(row is not null && (restoring ? row.Status == "ARCHIVED" : row.Status is "DRAFT" or "PUBLISHED"),
+            restoring ? "فقط نسخه بایگانی‌شده را می‌توان بازگرداند." : "Only a draft or published exam version can be opened.",
+            409, "exam_unavailable");
+        var definition = CentExamJson.Read<ExamDefinition>(row!.DefinitionJson);
         definition.Validate();
         CentModule.Check(row.Id == definition.ExamVersionId && row.ConfigurationRevision == definition.ConfigurationRevision &&
             row.ContentReleaseId == definition.ContentReleaseId && row.SyllabusRevisionId == definition.SyllabusRevisionId,
@@ -137,7 +146,7 @@ public static class CentExamEndpoints
         row.Status = "PUBLISHED";
         row.AvailableForNewStarts = true;
         row.Revision++;
-        CentAdminEndpoints.Audit(db, actor, "PUBLISH_EXAM_VERSION", Guid.Empty);
+        CentAdminEndpoints.Audit(db, actor, restoring ? "UNARCHIVE_EXAM_VERSION" : "PUBLISH_EXAM_VERSION", Guid.Empty);
         await db.SaveChangesAsync(ct);
         return Results.Ok(new { row.Id, row.Status, row.AvailableForNewStarts });
     }

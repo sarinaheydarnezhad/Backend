@@ -178,6 +178,7 @@ public sealed class CentCurriculumImporter(CentDbContext db)
             var version = await db.ExamVersions.FindAsync([definition.ExamVersionId], ct);
             var definitionJson = Exams.CentExamJson.Write(definition);
             if (version is null) db.ExamVersions.Add(new Exams.CentExamVersion { Id = definition.ExamVersionId,
+                Title = definition.Label, DurationMinutes = definition.TotalDurationSeconds / 60,
                 ConfigurationRevision = definition.ConfigurationRevision, DefinitionJson = definitionJson,
                 SyllabusRevisionId = release.SyllabusRevisionId, ContentReleaseId = manifestId, Status = "DRAFT", AvailableForNewStarts = false });
             else RequireSame(version.DefinitionJson, definitionJson, definition.ExamVersionId);

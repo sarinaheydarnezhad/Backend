@@ -33,8 +33,8 @@ internal static class CentStorePricing
         (await db.ExamVersions.AsNoTracking().Where(v => v.Id.StartsWith("custom-") &&
             (v.Status == "PUBLISHED" || v.Status == "ARCHIVED")).ToArrayAsync(ct))
         .Where(v => CentAdminExamDrafts.HasProductId(v.Id))
-        .Select(v => (Version: v, Draft: CentExamJson.Read<CentAdminExamDrafts.Draft>(v.DefinitionJson)))
-        .Where(x => x.Draft.Template?.Kind == "simulator" && !x.Draft.SubscriptionOnly)
+        .Select(v => (Version: v, Draft: CentAdminExamDrafts.ReadDraft(v)))
+        .Where(x => (x.Version.ExamKind ?? x.Draft.Template?.Kind) == "simulator" && !x.Draft.SubscriptionOnly)
         .Select(x => {
             var price = CentAdminExamDrafts.StorePrice(x.Version, x.Draft);
             return new ExamOffer(x.Version.Id, x.Draft.Label, x.Version.Revision, price.Price, price.Discount,
@@ -113,10 +113,11 @@ internal static class CentStorePricing
         admin.MapPut("/simulator-products/{id}/pricing", async (string id, ExamPriceInput input, ClaimsPrincipal actor,
             CentDbContext db, CancellationToken ct) => {
             CentAdminExamDrafts.ValidatePrice(input.PriceRial, input.DiscountPriceRial, input.PackageOnly);
-            var row = await db.ExamVersions.SingleOrDefaultAsync(v => v.Id == id && v.Status == "PUBLISHED", ct);
-            CentModule.Check(row is not null && CentAdminExamDrafts.HasProductId(id), "آزمون شبیه‌ساز منتشرشده پیدا نشد.", 404);
-            var draft = CentExamJson.Read<CentAdminExamDrafts.Draft>(row!.DefinitionJson);
-            CentModule.Check(draft.Template?.Kind == "simulator" && !draft.SubscriptionOnly, "این آزمون قابل قیمت‌گذاری نیست.", 409);
+            CentModule.Check(CentAdminExamDrafts.HasProductId(id), "آزمون شبیه‌ساز منتشرشده پیدا نشد.", 404);
+            var row = await db.ExamVersions.SingleOrDefaultAsync(v => v.Id == id && v.Status == "PUBLISHED", ct)
+                ?? throw new CentException(404, "exam_not_found", "آزمون شبیه‌ساز منتشرشده پیدا نشد.");
+            var draft = CentAdminExamDrafts.ReadDraft(row);
+            CentModule.Check((row.ExamKind ?? draft.Template?.Kind) == "simulator" && !draft.SubscriptionOnly, "این آزمون قابل قیمت‌گذاری نیست.", 409);
             CentModule.Check(row.Revision == input.Revision, "آزمون تغییر کرده است. صفحه را دوباره بارگذاری کنید.", 409);
             await CentAdminExamDrafts.SetProduct(db, id, draft.Label, input.PriceRial, input.DiscountPriceRial, ct);
             row.StorePriceRial = input.PriceRial;

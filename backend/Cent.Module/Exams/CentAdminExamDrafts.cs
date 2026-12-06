@@ -15,6 +15,9 @@ internal static class CentAdminExamDrafts
     internal const string TemplateStatus = "TEMPLATE";
     internal const string PaidKind = "EXAM_ATTEMPT";
     internal const string BankPolicy = "admin-bank-v1";
+    internal const string ActiveDiagnosticIndex = "UX_cent_exam_versions_active_diagnostic";
+    private const string ArchiveDiagnosticMessage = "برای افزودن یا انتشار آزمون تعیین سطح جدید، ابتدا آزمون تعیین سطح فعال را بایگانی کنید.";
+    internal sealed record ActiveDiagnostic(string Id, string Title);
 
     internal static bool IsCustom(string id) => id.StartsWith(IdPrefix, StringComparison.OrdinalIgnoreCase);
     internal static bool IsTemplate(string id) => id.StartsWith(TemplatePrefix, StringComparison.OrdinalIgnoreCase);
@@ -28,11 +31,128 @@ internal static class CentAdminExamDrafts
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DraftQuestion[]? Questions, Template? Template = null,
         long PriceRial = 0, long? DiscountPriceRial = null, bool SubscriptionOnly = false,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid[]? QuestionIds = null);
+    private sealed record CustomLayout(Template? Template);
+
+    internal static Draft ReadDraft(CentExamVersion row)
+    {
+        if (row.Title is null) return CentExamJson.Read<Draft>(row.DefinitionJson);
+        var template = row.TemplateRevision is null ? CentExamJson.Read<CustomLayout>(row.DefinitionJson).Template : null;
+        if (template is not null && row.ExamKind is { } kind) template = template with { Kind = kind };
+        return new(row.Title, row.DurationMinutes, null, template,
+            row.StorePriceRial ?? 0, row.StoreDiscountPriceRial, row.SubscriptionOnly ?? false);
+    }
+
+    private static void SetDraftDefinition(CentExamVersion row, Draft draft)
+    {
+        row.Title = draft.Label;
+        row.DurationMinutes = null;
+        row.TemplateRevision = draft.Template?.Revision;
+        row.ExamKind = draft.Template?.Kind;
+        row.SubscriptionOnly = draft.SubscriptionOnly;
+        row.DefinitionJson = "{}";
+    }
+
+    internal static Task<CentExamVersionSection[]> LoadSections(CentDbContext db, string id, CancellationToken ct) =>
+        db.Set<CentExamVersionSection>().AsNoTracking().Where(s => s.ExamVersionId == id)
+            .OrderBy(s => s.Position).ToArrayAsync(ct);
+
+    internal static async Task<Dictionary<string, int>> CountQuestionsBySubject(CentDbContext db, string id, CancellationToken ct)
+    {
+        var links = db.Set<CentExamVersionQuestion>().AsNoTracking().Where(q => q.ExamVersionId == id);
+        var counts = await (from link in links join bank in db.Questions on link.QuestionId equals (Guid?)bank.Id
+                            group bank by bank.Subject into subject
+                            select new { Subject = subject.Key, Count = subject.Count() })
+            .ToDictionaryAsync(row => row.Subject, row => row.Count, ct);
+        var legacyQuestions = await links.Where(q => q.LegacyQuestionJson != null).Select(q => q.LegacyQuestionJson!).ToArrayAsync(ct);
+        foreach (var legacy in legacyQuestions)
+            if (CentExamJson.Read<DraftQuestion>(legacy).SubjectId is { } subject)
+                counts[subject] = counts.GetValueOrDefault(subject) + 1;
+        return counts;
+    }
+
+    private static async Task ReplaceSections(CentDbContext db, string id, Template template, bool defaults, CancellationToken ct)
+    {
+        await db.Set<CentExamVersionSection>().Where(s => s.ExamVersionId == id).ExecuteDeleteAsync(ct);
+        db.AddRange(template.Sections.Select((section, position) => new CentExamVersionSection {
+            ExamVersionId = id, Position = position, SubjectId = section.SubjectId, DurationMinutes = section.DurationMinutes,
+            Topic = section.Topic, TopicId = section.TopicId, RequiredQuestionCount = defaults ? section.QuestionCount : null
+        }));
+    }
+
+    private static Section ReadSection(CentExamVersionSection section) =>
+        new(section.SubjectId, section.Topic, section.RequiredQuestionCount ?? 0, section.DurationMinutes, section.TopicId);
+
+    private static async Task<Template?> ReadLayout(CentExamVersion row, Draft draft,
+        Func<string, CancellationToken, Task<CentExamVersionSection[]>> loadSections, CancellationToken ct)
+    {
+        if (row.TemplateRevision is not { } revision) return draft.Template;
+        var sections = await loadSections(row.Id, ct);
+        return new Template(row.ExamKind!, revision, sections.Select(ReadSection).ToArray());
+    }
+
+    private static Draft WithCounts(Draft draft, Template? layout, IReadOnlyDictionary<string, int> counts) =>
+        layout is null ? draft : draft with {
+            DurationMinutes = layout.Sections.Sum(s => s.DurationMinutes),
+            Template = layout with { Sections = layout.Sections.Select(s => s with {
+                QuestionCount = counts.GetValueOrDefault(s.SubjectId)
+            }).ToArray() }
+        };
+
+    internal static async Task<Draft> LoadSummary(CentExamVersion row,
+        Func<string, CancellationToken, Task<CentExamVersionSection[]>> loadSections,
+        Func<string, CancellationToken, Task<Dictionary<string, int>>> countQuestions, CancellationToken ct)
+    {
+        var draft = ReadDraft(row);
+        if (row.Title is null) return draft;
+        var layout = await ReadLayout(row, draft, loadSections, ct);
+        return WithCounts(draft, layout, await countQuestions(row.Id, ct));
+    }
+
+    internal static Task<CentExamVersionQuestion[]> LoadLinks(CentDbContext db, string id, CancellationToken ct) =>
+        db.Set<CentExamVersionQuestion>().AsNoTracking().Where(q => q.ExamVersionId == id)
+            .OrderBy(q => q.Position).ToArrayAsync(ct);
+
+    private static async Task ReplaceLinks(CentDbContext db, string id, DraftQuestion[] questions, CancellationToken ct)
+    {
+        await db.Set<CentExamVersionQuestion>().Where(q => q.ExamVersionId == id).ExecuteDeleteAsync(ct);
+        db.AddRange(questions.Select((q, position) => new CentExamVersionQuestion {
+            ExamVersionId = id, Position = position, QuestionId = q.Id
+        }));
+    }
+
+    internal static async Task<Draft> LoadDraft(CentExamVersion row,
+        Func<string, CancellationToken, Task<CentExamVersionSection[]>> loadSections,
+        Func<string, CancellationToken, Task<CentExamVersionQuestion[]>> loadLinks,
+        Func<Guid[], CancellationToken, Task<CentQuestion[]>> loadBank, CancellationToken ct)
+    {
+        var draft = ReadDraft(row);
+        if (row.Title is null) return await Resolve(draft, loadBank, ct);
+        var links = await loadLinks(row.Id, ct);
+        var bank = (await loadBank(links.Select(link => link.QuestionId).OfType<Guid>().Distinct().ToArray(), ct))
+            .ToDictionary(q => q.Id);
+        var questions = links.Select(link => {
+            if (link.QuestionId is { } id && bank.TryGetValue(id, out var q)) return FromBank(q);
+            if (link.LegacyQuestionJson is { } legacy) return CentExamJson.Read<DraftQuestion>(legacy);
+            throw new CentException(409, "question_unavailable", "سؤال آزمون در بانک پیدا نشد.");
+        }).ToArray();
+        var layout = await ReadLayout(row, draft, loadSections, ct);
+        var counts = questions.Where(q => q.SubjectId != null).GroupBy(q => q.SubjectId!)
+            .ToDictionary(g => g.Key, g => g.Count());
+        return WithCounts(draft with { Questions = questions }, layout, counts);
+    }
+
+    internal static Task<Draft> LoadDraft(CentExamVersion row, CentDbContext db, CancellationToken ct) =>
+        LoadDraft(row, (id, token) => LoadSections(db, id, token), (id, token) => LoadLinks(db, id, token),
+            (ids, token) => LoadBank(db, ids, token), ct);
+
+    private static DraftQuestion FromBank(CentQuestion q) => new(q.Id, q.Id, q.Text, CentExamJson.Read<string[]>(q.OptionsJson),
+        q.CorrectAnswer, q.Explanation, q.FigureSvg, q.Subject, q.TopicId, q.Topic, q.Difficulty, q.SourceSectionId);
 
     internal static (long Price, long? Discount) StorePrice(CentExamVersion version, Draft draft) =>
         version.StorePriceRial is { } price ? (price, version.StoreDiscountPriceRial) : (draft.PriceRial, draft.DiscountPriceRial);
     internal sealed record DraftQuestion(Guid Id, Guid? BankQuestionId, string Text, string[] Options,
-        int CorrectAnswer, string Explanation, string? FigureSvg = null, string? SubjectId = null, Guid? TopicId = null);
+        int CorrectAnswer, string Explanation, string? FigureSvg = null, string? SubjectId = null, Guid? TopicId = null,
+        string Topic = "", string Difficulty = "medium", Guid? SourceSectionId = null);
     internal sealed record Selection(string SubjectId, Guid[] QuestionIds);
     internal sealed record Input(Guid RequestId, int? Revision, string Label, string Kind, int TemplateRevision, Selection[] Sections);
     internal sealed record PriceInput(int Revision, long PriceRial, long? DiscountPriceRial, bool SubscriptionOnly);
@@ -47,6 +167,8 @@ internal static class CentAdminExamDrafts
         templates.MapPut("/{kind}", SaveTemplate);
 
         var drafts = admin.MapGroup("/assessment-drafts").RequireAuthorization("CentAdmin:exams");
+        drafts.MapGet("/active-diagnostic", async (CentDbContext db, CancellationToken ct) =>
+            Results.Ok(new { active = await FindActiveDiagnostic(db, ct) }));
         drafts.MapPost("/preview", async (Input input, CentDbContext db, CancellationToken ct) =>
             Results.Ok(await Build(input, db, ct)));
         drafts.MapPost("/excel/preview", async (HttpContext http, CentDbContext db, CancellationToken ct) => {
@@ -63,6 +185,7 @@ internal static class CentAdminExamDrafts
             Save(id, input, false, actor, db, ct));
         drafts.MapPost("/{id}/publish", Publish);
         drafts.MapPost("/{id}/archive", Archive);
+        drafts.MapPost("/{id}/unarchive", Unarchive);
         drafts.MapPut("/questions/{id:guid}", EditQuestion);
         drafts.MapDelete("/{id}", async (string id, ClaimsPrincipal actor, CentDbContext db, CancellationToken ct) => {
             var row = await Find(id, db, ct);
@@ -71,6 +194,26 @@ internal static class CentAdminExamDrafts
             return await SaveChange(db, actor, "DELETE_CUSTOM_EXAM", ct);
         });
     }
+
+    internal static async Task<ActiveDiagnostic?> FindActiveDiagnostic(CentDbContext db, CancellationToken ct)
+    {
+        var current = await FindActiveDiagnosticVersion(db, ct);
+        return current is null ? null : new ActiveDiagnostic(current.Id, ReadDraft(current).Label);
+    }
+
+    internal static async Task<CentExamVersion?> FindActiveDiagnosticVersion(CentDbContext db, CancellationToken ct)
+    {
+        var active = db.ExamVersions.AsNoTracking()
+            .Where(v => v.Id.StartsWith(IdPrefix) && v.Status == "PUBLISHED" && v.AvailableForNewStarts);
+        var current = await active.Where(v => v.ExamKind == "diagnostic").OrderBy(v => v.Id).FirstOrDefaultAsync(ct);
+        if (current is not null) return current;
+
+        var legacy = await active.Where(v => v.ExamKind == null).OrderBy(v => v.Id).ToArrayAsync(ct);
+        return legacy.FirstOrDefault(v => ReadDraft(v).Template?.Kind == "diagnostic");
+    }
+
+    private static CentException ActiveDiagnosticConflict() =>
+        new(409, "active_diagnostic_exists", ArchiveDiagnosticMessage);
 
     private static async Task<IResult> EditQuestion(Guid id, QuestionEdit input, ClaimsPrincipal actor, CentDbContext db, CancellationToken ct)
     {
@@ -90,6 +233,9 @@ internal static class CentAdminExamDrafts
             ? await Find(input.ExamId, db, ct)
             : await db.ExamVersions.SingleOrDefaultAsync(v => v.Id == input.ExamId, ct) ?? throw Conflict();
         var officialReleaseId = exam is not null && !IsCustom(exam.Id) ? exam.ContentReleaseId ?? throw Conflict() : null;
+        var versionQuestions = db.Set<CentExamVersionQuestion>();
+        var storedLinks = exam is { Title: not null } && officialReleaseId is null
+            ? versionQuestions.Where(q => q.ExamVersionId == exam.Id) : null;
         if (exam is not null && (exam.Status is not ("DRAFT" or "PUBLISHED") || !copy && exam.Revision != input.Revision)) throw Conflict();
         var source = await db.Questions.SingleOrDefaultAsync(q => q.Id == id, ct)
             ?? throw new CentException(404, "not_found", "سؤال در بانک پیدا نشد.");
@@ -112,6 +258,8 @@ internal static class CentAdminExamDrafts
                     "شناسه نسخه سؤال قبلاً استفاده شده است.", 409);
                 if (officialReleaseId is not null) {
                     if (!await releaseQuestions.AnyAsync(q => q.ReleaseId == officialReleaseId && q.QuestionId == newId, ct)) throw Conflict();
+                } else if (storedLinks is not null) {
+                    if (!await storedLinks.AnyAsync(q => q.QuestionId == newId, ct)) throw Conflict();
                 } else if (exam is not null && exam.Revision != input.Revision &&
                     References(CentExamJson.Read<Draft>(exam.DefinitionJson))?.Contains(newId) != true) throw Conflict();
                 await tx.CommitAsync(ct);
@@ -121,7 +269,8 @@ internal static class CentAdminExamDrafts
             row = new CentQuestion { Id = newId, Subject = source.Subject, Topic = source.Topic, TopicId = source.TopicId,
                 Difficulty = source.Difficulty, Kind = source.Kind, FigureSvg = source.FigureSvg, Active = false };
             db.Questions.Add(row);
-            if (exam is not null && officialReleaseId is null) {
+            if (storedLinks is not null && !await storedLinks.AnyAsync(q => q.QuestionId == id, ct)) throw Conflict();
+            if (exam is not null && officialReleaseId is null && storedLinks is null) {
                 var draft = CentExamJson.Read<Draft>(exam.DefinitionJson);
                 var ids = References(draft);
                 if (ids?.Contains(id) != true) throw Conflict();
@@ -140,10 +289,12 @@ internal static class CentAdminExamDrafts
         row.Text = text; row.OptionsJson = optionsJson; row.CorrectAnswer = input.CorrectAnswer; row.Explanation = input.Explanation;
         CentAdminEndpoints.Audit(db, actor, copy ? "COPY_EXAM_QUESTION" : "UPDATE_SHARED_EXAM_QUESTION", row.Id);
         await db.SaveChangesAsync(ct);
-        if (copy && officialReleaseId is not null) {
-            var changed = await releaseQuestions.Where(q => q.ReleaseId == officialReleaseId && q.QuestionId == id)
-                .ExecuteUpdateAsync(set => set.SetProperty(q => q.QuestionId, row.Id), ct);
-            if (changed != 1) throw Conflict();
+        if (copy && (officialReleaseId is not null || storedLinks is not null)) {
+            var changed = officialReleaseId is not null
+                ? await releaseQuestions.Where(q => q.ReleaseId == officialReleaseId && q.QuestionId == id)
+                    .ExecuteUpdateAsync(set => set.SetProperty(q => q.QuestionId, row.Id), ct)
+                : await storedLinks!.Where(q => q.QuestionId == id).ExecuteUpdateAsync(set => set.SetProperty(q => q.QuestionId, row.Id), ct);
+            if (changed == 0) throw Conflict();
             changed = await db.ExamVersions.Where(v => v.Id == exam!.Id && v.Revision == exam.Revision)
                 .ExecuteUpdateAsync(set => set.SetProperty(v => v.Revision, v => v.Revision + 1), ct);
             if (changed != 1) throw Conflict();
@@ -163,8 +314,7 @@ internal static class CentAdminExamDrafts
         if (ids is null) return draft;
         var bank = (await load(ids.OfType<Guid>().Distinct().ToArray(), ct)).ToDictionary(q => q.Id);
         var questions = ids.Select((id, position) => {
-            if (id is { } questionId && bank.TryGetValue(questionId, out var q)) return new DraftQuestion(q.Id, q.Id, q.Text,
-                CentExamJson.Read<string[]>(q.OptionsJson), q.CorrectAnswer, q.Explanation, q.FigureSvg, q.Subject, q.TopicId);
+            if (id is { } questionId && bank.TryGetValue(questionId, out var q)) return FromBank(q);
             return draft.Questions?[position] ?? throw new CentException(409, "question_unavailable", "سؤال آزمون در بانک پیدا نشد.");
         }).ToArray();
         return draft with { Questions = questions };
@@ -176,8 +326,9 @@ internal static class CentAdminExamDrafts
     internal static async Task<bool> IsReferenced(Guid id, CentDbContext db, CancellationToken ct)
     {
         if (await db.Set<CentExamReleaseQuestion>().AnyAsync(q => q.QuestionId == id, ct)) return true;
+        if (await db.Set<CentExamVersionQuestion>().AnyAsync(q => q.QuestionId == id, ct)) return true;
         var idText = id.ToString();
-        var definitions = await db.ExamVersions.Where(v => v.Id.StartsWith(IdPrefix) && v.DefinitionJson.Contains(idText))
+        var definitions = await db.ExamVersions.Where(v => v.Id.StartsWith(IdPrefix) && v.Title == null && v.DefinitionJson.Contains(idText))
             .Select(v => v.DefinitionJson).ToArrayAsync(ct);
         return definitions.Select(CentExamJson.Read<Draft>).Any(draft => References(draft)?.Contains(id) == true ||
             draft.Questions?.Any(q => q.BankQuestionId == id) == true);
@@ -187,7 +338,8 @@ internal static class CentAdminExamDrafts
     {
         CentModule.Check(ValidKind(kind), "کاربرد آزمون معتبر نیست.");
         var row = await db.ExamVersions.AsNoTracking().SingleOrDefaultAsync(v => v.Id == TemplatePrefix + kind, ct);
-        if (row is not null) return CentExamJson.Read<Template>(row.DefinitionJson);
+        if (row is not null) return row.ExamKind is null ? CentExamJson.Read<Template>(row.DefinitionJson) :
+            new Template(kind, row.Revision, (await LoadSections(db, row.Id, ct)).Select(ReadSection).ToArray());
         var sections = kind == "simulator"
             ? CentExamBlueprints.Current.Sections.Select(s => new Section(s.SubjectId, null, s.QuestionCount, s.DurationSeconds / 60)).ToArray()
             : (await db.Courses.AsNoTracking().Where(c => c.Active).OrderBy(c => c.SortOrder).ThenBy(c => c.Code)
@@ -216,7 +368,9 @@ internal static class CentAdminExamDrafts
             db.ExamVersions.Add(row);
         }
         row.Revision = template.Revision;
-        row.DefinitionJson = CentExamJson.Write(template);
+        row.ExamKind = template.Kind;
+        row.DefinitionJson = "{}";
+        await ReplaceSections(db, id, template, defaults: true, ct);
         await SaveChange(db, actor, "SAVE_EXAM_TEMPLATE", ct);
         await transaction.CommitAsync(ct);
         return Results.Ok(template);
@@ -362,6 +516,8 @@ internal static class CentAdminExamDrafts
         var row = create ? await db.ExamVersions.SingleOrDefaultAsync(v => v.Id == id, ct) : await Find(id, db, ct);
         if (create && row is not null) return Results.Ok(new { row.Id, row.Revision });
         if (!create && (row!.Status != "DRAFT" || row.Revision != input.Revision)) throw Conflict();
+        if (input.Kind == "diagnostic" && (row is null || (row.ExamKind ?? ReadDraft(row).Template?.Kind) != "diagnostic") &&
+            await FindActiveDiagnostic(db, ct) is not null) throw ActiveDiagnosticConflict();
         Draft draft;
         if (files is null) draft = await Build(input, db, ct);
         else {
@@ -377,7 +533,9 @@ internal static class CentAdminExamDrafts
         } else {
             row.Revision++;
         }
-        row.DefinitionJson = CentExamJson.Write(draft with { QuestionIds = References(draft), Questions = null });
+        SetDraftDefinition(row, draft);
+        await ReplaceSections(db, id, draft.Template!, defaults: false, ct);
+        await ReplaceLinks(db, id, draft.Questions!, ct);
         try { await SaveChange(db, actor, create ? "CREATE_CUSTOM_EXAM" : "EDIT_CUSTOM_EXAM", ct); }
         catch (DbUpdateException) when (create) {
             await tx.RollbackAsync(ct);
@@ -391,22 +549,34 @@ internal static class CentAdminExamDrafts
 
     private static async Task<IResult> Publish(string id, PriceInput input, ClaimsPrincipal actor, CentDbContext db, CancellationToken ct)
     {
+        await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct);
         var row = await Find(id, db, ct);
         if (row.Status == "PUBLISHED") return Results.Ok(new { row.Id, row.Status });
         if (row.Status != "DRAFT" || row.Revision != input.Revision) throw Conflict();
+        if ((row.ExamKind ?? ReadDraft(row).Template?.Kind) == "diagnostic" &&
+            await FindActiveDiagnostic(db, ct) is not null) throw ActiveDiagnosticConflict();
         ValidatePrice(input.PriceRial, input.DiscountPriceRial, input.SubscriptionOnly);
-        var draft = await Resolve(CentExamJson.Read<Draft>(row.DefinitionJson), (ids, token) => LoadBank(db, ids, token), ct);
-        CentModule.Check(draft.Template is not null, "ابتدا سؤال‌ها را بر اساس ساختار آزمون انتخاب کنید.", 409);
+        var draft = await LoadDraft(row, db, ct);
+        CentModule.Check(draft.Template is { Sections.Length: > 0 } && draft.Template.Sections.All(s => s.QuestionCount > 0),
+            "ابتدا برای هر بخش آزمون سؤال انتخاب کنید.", 409);
         var template = draft.Template!;
         var checkedDraft = await Snapshot(draft.Label, template, template.Sections.Select(s => new Selection(s.SubjectId,
             draft.Questions!.Where(q => q.SubjectId == s.SubjectId).Select(q => q.Id).ToArray())).ToArray(), db, ct);
-        row.DefinitionJson = CentExamJson.Write(draft with { PriceRial = input.PriceRial, DiscountPriceRial = input.DiscountPriceRial,
-            SubscriptionOnly = input.SubscriptionOnly, QuestionIds = References(checkedDraft), Questions = null });
+        SetDraftDefinition(row, draft with { SubscriptionOnly = input.SubscriptionOnly });
+        await ReplaceSections(db, id, template, defaults: false, ct);
+        await ReplaceLinks(db, id, checkedDraft.Questions!, ct);
+        row.StorePriceRial = input.PriceRial;
+        row.StoreDiscountPriceRial = input.DiscountPriceRial;
         await SetProduct(db, id, draft.Label, input.PriceRial, input.DiscountPriceRial, ct);
         row.Status = "PUBLISHED";
         row.AvailableForNewStarts = true;
         row.Revision++;
-        await SaveChange(db, actor, "PUBLISH_CUSTOM_EXAM", ct);
+        try { await SaveChange(db, actor, "PUBLISH_CUSTOM_EXAM", ct); }
+        catch (DbUpdateException e) when (e.InnerException is Microsoft.Data.SqlClient.SqlException sql &&
+            (sql.Number is 2601 or 2627) && sql.Message.Contains(ActiveDiagnosticIndex, StringComparison.Ordinal)) {
+            throw ActiveDiagnosticConflict();
+        }
+        await tx.CommitAsync(ct);
         return Results.Ok(new { row.Id, row.Status });
     }
 
@@ -444,6 +614,32 @@ internal static class CentAdminExamDrafts
         row.Revision++;
         await SaveChange(db, actor, "ARCHIVE_CUSTOM_EXAM", ct);
         return Results.Ok(new { row.Id, row.Status });
+    }
+
+    private static async Task<IResult> Unarchive(string id, ClaimsPrincipal actor, CentDbContext db, CancellationToken ct)
+    {
+        var row = await Find(id, db, ct);
+        CentModule.Check((row.ExamKind ?? ReadDraft(row).Template?.Kind) == "simulator",
+            "خروج از بایگانی فقط برای آزمون شبیه‌ساز در دسترس است.", 409, "exam_unavailable");
+        if (row.Status == "PUBLISHED" && row.AvailableForNewStarts)
+            return Results.Ok(new { row.Id, row.Status, row.AvailableForNewStarts });
+        CentModule.Check(row.Status == "ARCHIVED", "فقط آزمون بایگانی‌شده را می‌توان بازگرداند.", 409, "exam_unavailable");
+
+        var draft = await LoadDraft(row, db, ct);
+        CentExamAssembly.Ready(draft.Template is { Sections.Length: > 0 } &&
+            draft.Questions is { Length: > 0 } && draft.Questions.All(q =>
+                q.Options is { Length: > 0 } && q.CorrectAnswer >= 0 && q.CorrectAnswer < q.Options.Length));
+        var definition = Definition(row, draft);
+        CentExamAssembly.Assemble(actor.UserId(), Guid.NewGuid(), definition, Manifest(definition, draft),
+            BankPolicy, DateTimeOffset.UtcNow, bankExam: true);
+
+        var price = StorePrice(row, draft);
+        await SetProduct(db, id, draft.Label, price.Price, price.Discount, ct);
+        row.Status = "PUBLISHED";
+        row.AvailableForNewStarts = true;
+        row.Revision++;
+        await SaveChange(db, actor, "UNARCHIVE_CUSTOM_EXAM", ct);
+        return Results.Ok(new { row.Id, row.Status, row.AvailableForNewStarts });
     }
 
     internal static ExamDefinition Definition(CentExamVersion row, Draft draft) => new(row.Id, draft.Label, row.ConfigurationRevision,
