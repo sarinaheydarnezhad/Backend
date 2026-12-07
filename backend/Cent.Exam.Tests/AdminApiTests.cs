@@ -89,6 +89,42 @@ public sealed class AdminApiTests
     }
 
     [Fact]
+    public async Task Practice_excel_requires_an_exact_topic_and_preserves_published_kind_on_reimport()
+    {
+        await using var f = await Host.Create(examsEnabled: true);
+        var topic = Guid.NewGuid();
+        var chapter = Guid.NewGuid();
+        var source = Guid.NewGuid();
+        await f.WithDb(async db => {
+            db.Courses.Add(new CentCourse { Code = "practice-import", Title = "Practice fixture" });
+            db.Sources.Add(new CentSource { Id = source, CourseCode = "practice-import", FileName = "fixture.html" });
+            db.Chapters.Add(new CentChapter { Id = chapter, SourceId = source, CourseCode = "practice-import" });
+            db.Topics.Add(new CentTopic { Id = topic, ChapterId = chapter, CourseCode = "practice-import", Title = "Exact fixture topic" });
+            await db.SaveChangesAsync();
+        });
+        f.As("ExamManager");
+        string[] columns = ["subject", "topic_id", "difficulty", "kind", "question", "option_1", "option_2", "option_3", "correct_option", "active"];
+        string[] row = ["practice-import", topic.ToString(), "easy", "practice", "Reviewed practice item", "One", "Two", "Three", "2", "TRUE"];
+        async Task<JsonElement> Upload(string[] cells) {
+            using var form = new MultipartFormDataContent();
+            form.Add(new ByteArrayContent(QuestionWorkbook(columns, cells)), "file", "practice.xlsx");
+            return await Json(await f.Client.PostAsync("/api/cent/v1/admin/questions/import", form));
+        }
+        var invalid = row.ToArray(); invalid[1] = "";
+        Assert.Equal(0, (await Upload(invalid)).GetProperty("inserted").GetInt32());
+        invalid[1] = Guid.NewGuid().ToString();
+        Assert.Equal(0, (await Upload(invalid)).GetProperty("inserted").GetInt32());
+        var result = await Upload(row);
+        Assert.Equal(1, result.GetProperty("inserted").GetInt32());
+        var question = Assert.Single(result.GetProperty("questions").EnumerateArray());
+        Assert.Equal("practice", question.GetProperty("kind").GetString());
+        Assert.True(question.GetProperty("active").GetBoolean());
+        Assert.Equal(topic, question.GetProperty("topicId").GetGuid());
+        Assert.Equal("Exact fixture topic", question.GetProperty("topic").GetString());
+        Assert.Equal(1, (await Upload(row)).GetProperty("alreadyImported").GetInt32());
+    }
+
+    [Fact]
     public async Task Excel_import_is_atomic_and_returns_editable_questions_without_duplicates()
     {
         await using var f = await Host.Create(examsEnabled: true);

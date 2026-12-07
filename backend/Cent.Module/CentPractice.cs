@@ -59,8 +59,12 @@ public sealed class CentPractice(CentDbContext db, CentAccess access)
                 var reviewed = await CentReviewedContent.Imported(db, ct);
                 var canonical = CentReviewedContent.Content.QuestionBank.ToDictionary(q => q.Id);
                 candidates = candidates.Where(q => frozen.TryGetValue(q.Id, out var f) && q.Subject == f.Course &&
-                    q.TopicId == CurriculumIdentity.Id("topic:" + f.TopicKey) || reviewed && canonical.TryGetValue(q.Id, out var current) && current.Kind != "package-only").Select(q => {
+                    q.TopicId == CurriculumIdentity.Id("topic:" + f.TopicKey) || reviewed && canonical.TryGetValue(q.Id, out var current) && current.Kind != "package-only" ||
+                    q.Kind == "practice" && q.ImportKey is null && q.Origin == "manual" && q.TopicId is not null).Select(q => {
                     if (reviewed && canonical.TryGetValue(q.Id, out var current)) return current;
+                    // Administrator-published, topic-linked additions are independent of
+                    // bundled releases. AttemptQuestions freezes their issued content.
+                    if (!frozen.ContainsKey(q.Id)) return q;
                     var f = frozen[q.Id];
                     // Resolve immutable released content, not subsequently edited admin text.
                     return new CentQuestion { Id = q.Id, Subject = f.Course, TopicId = q.TopicId, Topic = package.Topics.Single(t => t.Key == f.TopicKey).Title,
@@ -265,8 +269,11 @@ public static class CentPracticeEndpoints
 
     internal static void ValidateQuestion(QuestionInput input)
     {
-        CentModule.Check(input.Difficulty is "easy" or "medium" or "hard" && Exams.CentAdminExamDrafts.ValidKind(input.Kind),
+        CentModule.Check(input.Difficulty is "easy" or "medium" or "hard" &&
+            (Exams.CentAdminExamDrafts.ValidKind(input.Kind) || input.Kind == "practice"),
             "سختی یا کاربرد سؤال معتبر نیست.");
+        CentModule.Check(input.Kind != "practice" || input.TopicId is not null && input.TopicId != Guid.Empty,
+            "برای سؤال تمرین، مبحث دقیق درس را انتخاب کنید.");
         CentModule.Check(input.Text is { Length: > 0 and <= 8000 } && !string.IsNullOrWhiteSpace(input.Text) &&
             input.Explanation is { Length: <= 8000 }, "متن و توضیح سؤال را بررسی کنید.");
         CentModule.Check(input.TopicId.HasValue || (input.Topic?.Trim().Length ?? 0) <= 500,
