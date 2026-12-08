@@ -1344,6 +1344,25 @@ namespace Cent.Module.Migrations
                     b.ToTable("cent_trainings", (string)null);
                 });
 
+            modelBuilder.Entity("Cent.Module.CentTrainingSample", b =>
+                {
+                    b.Property<Guid>("TrainingId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<byte[]>("Bytes")
+                        .IsRequired()
+                        .HasColumnType("varbinary(max)");
+
+                    b.Property<string>("FileName")
+                        .IsRequired()
+                        .HasMaxLength(240)
+                        .HasColumnType("nvarchar(240)");
+
+                    b.HasKey("TrainingId");
+
+                    b.ToTable("cent_training_samples", (string)null);
+                });
+
             modelBuilder.Entity("Cent.Module.CentUser", b =>
                 {
                     b.Property<Guid>("Id")
@@ -2212,6 +2231,15 @@ namespace Cent.Module.Migrations
                         .WithMany()
                         .HasForeignKey("CourseCode")
                         .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Cent.Module.CentTrainingSample", b =>
+                {
+                    b.HasOne("Cent.Module.CentTraining", null)
+                        .WithOne()
+                        .HasForeignKey("Cent.Module.CentTrainingSample", "TrainingId")
+                        .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });
 

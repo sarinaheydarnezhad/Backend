@@ -79,6 +79,8 @@ public static class CentLearningEndpoints
                 .Where(r => r.Id == CurriculumReleases.BundledReleaseId).Select(r => r.SyllabusRevisionId).SingleOrDefaultAsync(ct),
             courses = await db.Courses.AsNoTracking().Where(c => c.Active).OrderBy(c => c.SortOrder).ThenBy(c => c.Code).Select(c => new {
                 c.Code, c.Title, c.EnglishTitle, c.SortOrder, c.TrainingId, c.Active,
+                sampleFileName = (from t in db.Trainings join s in db.TrainingSamples on t.Id equals s.TrainingId
+                    where t.Id == c.TrainingId && t.Published select s.FileName).FirstOrDefault(),
                 supportsLegacyAssessment = db.Questions.Any(q => q.Active && q.Subject == c.Code && (q.Kind == "both" || q.Kind == "diagnostic" || q.Kind == "simulator"))
             }).ToListAsync(ct),
             chapters = await db.Chapters.AsNoTracking().Where(c => !db.CurriculumImports.Any(i => i.PackageHash == CentReviewedContent.Hash) || !CentReviewedContent.Content.ArchivedChapterIds.Contains(c.Id)).OrderBy(c => c.SortOrder).ToListAsync(ct),

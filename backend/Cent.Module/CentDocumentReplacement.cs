@@ -24,8 +24,6 @@ internal static class CentDocumentReplacement
             "این فایل پیش‌نویس جایگزینی است. ویرایش را از درس اصلی ادامه دهید.", 409, "replacement_draft");
         CentModule.Check(!await db.Notes.AnyAsync(x => x.DocumentId == document.Id, ct),
             "جایگزینی PDF ممکن نیست. دانشجویان برای این درس یادداشت ثبت کرده‌اند.", 409, "replacement_blocked");
-        CentModule.Check(!await db.Progress.AnyAsync(x => x.DocumentId == document.Id, ct),
-            "جایگزینی PDF ممکن نیست. این درس سابقه پیشرفت مطالعه دارد.", 409, "replacement_blocked");
     }
 
     public static async Task<IResult> Apply(Guid id, Input input, ClaimsPrincipal actor, CentDbContext db, CancellationToken ct)

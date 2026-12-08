@@ -134,6 +134,13 @@ using (var scope = app.Services.CreateScope()) {
             Bytes BLOB NOT NULL
         )
         """);
+    await db.Database.ExecuteSqlRawAsync("""
+        CREATE TABLE IF NOT EXISTS cent_training_samples (
+            TrainingId TEXT NOT NULL PRIMARY KEY REFERENCES cent_trainings(Id) ON DELETE CASCADE,
+            FileName TEXT NOT NULL,
+            Bytes BLOB NOT NULL
+        )
+        """);
     await db.Database.ExecuteSqlRawAsync("CREATE TABLE IF NOT EXISTS cent_admin_settings (\"Key\" TEXT NOT NULL PRIMARY KEY, \"Value\" INTEGER NOT NULL)");
     var packageColumns = await db.Database.SqlQueryRaw<string>("SELECT name AS Value FROM pragma_table_info('cent_recommended_bundles')").ToListAsync();
     if (packageColumns.Count > 0 && !packageColumns.Contains("ExamVersionIdsJson"))

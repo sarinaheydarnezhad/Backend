@@ -268,6 +268,61 @@ public sealed class CentApiTests
     }
 
     [Fact]
+    public async Task Admin_can_manage_a_course_sample_that_only_published_courses_serve_to_guests()
+    {
+        using var factory = new CentFactory();
+        using var admin = await Register(factory, "sample-admin@example.invalid");
+        using var guest = factory.CreateClient();
+        using (var scope = factory.Services.CreateScope()) {
+            var db = scope.ServiceProvider.GetRequiredService<CentDbContext>();
+            (await db.Users.SingleAsync(u => u.Email == "sample-admin@example.invalid")).Role = "SuperAdmin";
+            db.Courses.Add(new CentCourse { Code = "sample-math", Title = "Math", Active = true });
+            await db.SaveChangesAsync();
+        }
+
+        var trainingPath = $"/api/cent/v1/admin/trainings/{Guid.NewGuid()}";
+        const string downloadPath = "/api/cent/v1/courses/sample-math/sample";
+        var training = new { title = "Math", description = "", includedInSubscription = false, published = true, courseCode = "sample-math" };
+        var pdf = "%PDF-1.7\nMath sample\n%%EOF"u8.ToArray();
+        var html = "<!doctype html><p>Updated math sample</p>"u8.ToArray();
+
+        async Task<HttpResponseMessage> SaveSample(HttpClient client, byte[]? bytes, string name, bool publish)
+        {
+            using var form = new MultipartFormDataContent();
+            form.Add(JsonContent.Create(training with { published = publish }), "training");
+            if (bytes is null) form.Add(new StringContent("true"), "removeSample");
+            else form.Add(new ByteArrayContent(bytes), "sample", name);
+            return await client.PutAsync(trainingPath + "/with-sample", form);
+        }
+        async Task<JsonElement> PublicSampleName() =>
+            (await Json(await guest.GetAsync("/api/cent/v1/curriculum"))).GetProperty("courses")[0].GetProperty("sampleFileName");
+
+        Assert.Equal(HttpStatusCode.Unauthorized, (await SaveSample(guest, pdf, "math.pdf", true)).StatusCode);
+        await Json(await SaveSample(admin, pdf, "math.pdf", false));
+        Assert.Equal(JsonValueKind.Null, (await PublicSampleName()).ValueKind);
+        Assert.Equal(HttpStatusCode.NotFound, (await guest.GetAsync(downloadPath)).StatusCode);
+
+        await Json(await admin.PutAsJsonAsync(trainingPath, training));
+        Assert.Equal("math.pdf", (await PublicSampleName()).GetString());
+        var adminCourses = await Json(await admin.GetAsync("/api/cent/v1/admin/training-library"));
+        Assert.Equal("math.pdf", adminCourses.GetProperty("items")[0].GetProperty("sampleFileName").GetString());
+        using (var download = await guest.GetAsync(downloadPath)) {
+            download.EnsureSuccessStatusCode();
+            Assert.Equal("attachment", download.Content.Headers.ContentDisposition!.DispositionType);
+            Assert.Equal("math.pdf", download.Content.Headers.ContentDisposition.FileNameStar);
+            Assert.Equal(pdf, await download.Content.ReadAsByteArrayAsync());
+        }
+
+        Assert.Equal(HttpStatusCode.BadRequest, (await SaveSample(admin, html, "bad.pdf", false)).StatusCode);
+        Assert.Equal(pdf, await guest.GetByteArrayAsync(downloadPath));
+        await Json(await SaveSample(admin, html, "math.html", true));
+        Assert.Equal(html, await guest.GetByteArrayAsync(downloadPath));
+        await Json(await SaveSample(admin, null, "", true));
+        Assert.Equal(JsonValueKind.Null, (await PublicSampleName()).ValueKind);
+        Assert.Equal(HttpStatusCode.NotFound, (await guest.GetAsync(downloadPath)).StatusCode);
+    }
+
+    [Fact]
     public async Task Cent_has_its_own_Cors_policy_and_authenticated_preflight_succeeds()
     {
         using var factory = new CentFactory(); using var client = factory.CreateClient();

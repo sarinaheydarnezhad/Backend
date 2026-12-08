@@ -143,6 +143,7 @@ public static class CentAdminConsole
                 db.Documents.Any(d => d.TrainingId == t.Id && d.Title.Contains(q)));
             return Results.Ok(await List(courses.OrderBy(t => t.Title).ThenBy(t => t.Id).Select(t => new {
                 t.Id, t.Title, t.Description, t.IncludedInSubscription, t.Published,
+                sampleFileName = db.TrainingSamples.Where(s => s.TrainingId == t.Id).Select(s => s.FileName).FirstOrDefault(),
                 courseCode = db.Courses.Where(c => c.TrainingId == t.Id).OrderBy(c => c.Code).Select(c => c.Code).FirstOrDefault(),
                 courseTitle = db.Courses.Where(c => c.TrainingId == t.Id).OrderBy(c => c.Code).Select(c => c.Title).FirstOrDefault(),
                 lessonCount = db.Documents.Count(d => d.TrainingId == t.Id),

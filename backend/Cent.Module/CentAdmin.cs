@@ -19,6 +19,7 @@ public static class CentAdminEndpoints
     {
         group.MapContentPreview();
         var admin = group.MapGroup("/admin").RequireAuthorization("CentAdmin:content");
+        CentTrainingSamples.Map(group, admin);
         admin.MapPost("/documents/{id:guid}/replace", CentDocumentReplacement.Apply);
         admin.MapGet("/trainings", async (CentDbContext db, CancellationToken ct) => Results.Ok(new {
             trainings = await db.Trainings.AsNoTracking().OrderBy(t => t.Title).Take(200).ToListAsync(ct),
@@ -29,26 +30,8 @@ public static class CentAdminEndpoints
                 .Select(c => new { c.Code, c.Title, c.TrainingId,
                     trainingTitle = db.Trainings.Where(t => t.Id == c.TrainingId).Select(t => t.Title).FirstOrDefault()
                 }).ToArrayAsync(ct)));
-        admin.MapPut("/trainings/{id:guid}", async (Guid id, TrainingInput input, ClaimsPrincipal p, CentDbContext db, CancellationToken ct) => {
-            CentModule.Check(id != Guid.Empty && !string.IsNullOrWhiteSpace(input.Title) && input.Title.Length <= 200 && input.Description is { Length: <= 8000 }, "عنوان یا توضیح آموزش معتبر نیست.");
-            await using var transaction = input.CourseCode is null ? null :
-                await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct);
-            if (input.CourseCode is { } code) {
-                var course = await db.Courses.SingleOrDefaultAsync(c => c.Code == code, ct);
-                CentModule.Check(course is not null, "محتوای مادر پیدا نشد.", 404);
-                CentModule.Check(course!.TrainingId is null || course.TrainingId == id,
-                    "این محتوا قبلاً به یک آموزش وصل شده است.", 409, "course_already_linked");
-                CentModule.Check(!await db.Courses.AnyAsync(c => c.TrainingId == id && c.Code != course.Code, ct),
-                    "این آموزش قبلاً به محتوای دیگری وصل شده است.", 409, "training_already_linked");
-                course.TrainingId = id;
-            }
-            var row = await db.Trainings.SingleOrDefaultAsync(t => t.Id == id, ct);
-            if (row is null) { row = new CentTraining { Id = id }; db.Trainings.Add(row); }
-            row.Title = input.Title.Trim(); row.Description = input.Description.Trim(); row.IncludedInSubscription = input.IncludedInSubscription; row.Published = input.Published;
-            Audit(db, p, "SAVE_TRAINING", id); await db.SaveChangesAsync(ct);
-            if (transaction is not null) await transaction.CommitAsync(ct);
-            return Results.Ok(row);
-        });
+        admin.MapPut("/trainings/{id:guid}", (Guid id, TrainingInput input, ClaimsPrincipal p, CentDbContext db, CancellationToken ct) =>
+            SaveTraining(id, input, p, db, ct));
         admin.MapPost("/documents", async (DocumentInput input, ClaimsPrincipal p, CentDbContext db, CancellationToken ct) => {
             CentModule.Check(input.Title is { Length: > 0 and <= 200 } && input.PageCount is >= 1 and <= 200 && input.SortOrder is >= 0 and <= 10000,
                 "عنوان، تعداد صفحات (حداکثر ۲۰۰) و ترتیب درس معتبر نیست.");
@@ -136,6 +119,35 @@ public static class CentAdminEndpoints
             return Results.NoContent();
         }).RequireAuthorization("CentAdmin:finance");
         group.MapCentAdminConsole();
+    }
+
+    internal static async Task<IResult> SaveTraining(Guid id, TrainingInput input, ClaimsPrincipal p, CentDbContext db,
+        CancellationToken ct, CentTrainingSample? sample = null, bool removeSample = false)
+    {
+        CentModule.Check(id != Guid.Empty && !string.IsNullOrWhiteSpace(input.Title) && input.Title.Length <= 200 && input.Description is { Length: <= 8000 }, "عنوان یا توضیح آموزش معتبر نیست.");
+        var updateSample = sample is not null || removeSample;
+        await using var transaction = input.CourseCode is null && !updateSample ? null :
+            await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct);
+        if (input.CourseCode is { } code) {
+            var course = await db.Courses.SingleOrDefaultAsync(c => c.Code == code, ct);
+            CentModule.Check(course is not null, "محتوای مادر پیدا نشد.", 404);
+            CentModule.Check(course!.TrainingId is null || course.TrainingId == id,
+                "این محتوا قبلاً به یک آموزش وصل شده است.", 409, "course_already_linked");
+            CentModule.Check(!await db.Courses.AnyAsync(c => c.TrainingId == id && c.Code != course.Code, ct),
+                "این آموزش قبلاً به محتوای دیگری وصل شده است.", 409, "training_already_linked");
+            course.TrainingId = id;
+        }
+        var row = await db.Trainings.SingleOrDefaultAsync(t => t.Id == id, ct);
+        if (row is null) { row = new CentTraining { Id = id }; db.Trainings.Add(row); }
+        row.Title = input.Title.Trim(); row.Description = input.Description.Trim(); row.IncludedInSubscription = input.IncludedInSubscription; row.Published = input.Published;
+        if (updateSample) {
+            await db.TrainingSamples.Where(x => x.TrainingId == id).ExecuteDeleteAsync(ct);
+            if (sample is not null) db.TrainingSamples.Add(sample);
+            Audit(db, p, sample is null ? "REMOVE_TRAINING_SAMPLE" : "SAVE_TRAINING_SAMPLE", id);
+        }
+        Audit(db, p, "SAVE_TRAINING", id); await db.SaveChangesAsync(ct);
+        if (transaction is not null) await transaction.CommitAsync(ct);
+        return Results.Ok(row);
     }
 
     internal static void Audit(CentDbContext db, ClaimsPrincipal p, string action, Guid entityId) =>

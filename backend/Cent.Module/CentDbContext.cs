@@ -17,6 +17,7 @@ public class CentDbContext(DbContextOptions<CentDbContext> options) : DbContext(
     public DbSet<CentSession> Sessions => Set<CentSession>();
     public DbSet<CentGoogleAttempt> GoogleAttempts => Set<CentGoogleAttempt>();
     public DbSet<CentTraining> Trainings => Set<CentTraining>();
+    internal DbSet<CentTrainingSample> TrainingSamples => Set<CentTrainingSample>();
     public DbSet<CentDocument> Documents => Set<CentDocument>();
     public DbSet<CentDocumentPage> Pages => Set<CentDocumentPage>();
     public DbSet<CentDocumentOriginal> DocumentOriginals => Set<CentDocumentOriginal>();
@@ -84,6 +85,11 @@ public class CentDbContext(DbContextOptions<CentDbContext> options) : DbContext(
         b.Entity<CentTraining>(e => {
             e.ToTable("cent_trainings"); e.HasKey(x => x.Id); e.Property(x => x.Title).HasMaxLength(200);
             e.Property(x => x.Description).HasMaxLength(8000);
+        });
+        b.Entity<CentTrainingSample>(e => {
+            e.ToTable("cent_training_samples"); e.HasKey(x => x.TrainingId);
+            e.Property(x => x.FileName).HasMaxLength(240);
+            e.HasOne<CentTraining>().WithOne().HasForeignKey<CentTrainingSample>(x => x.TrainingId).OnDelete(DeleteBehavior.Cascade);
         });
         b.Entity<CentDocument>(e => {
             e.ToTable("cent_documents"); e.HasKey(x => x.Id); e.Property(x => x.Title).HasMaxLength(200);
