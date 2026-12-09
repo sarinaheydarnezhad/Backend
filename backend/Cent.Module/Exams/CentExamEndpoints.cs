@@ -80,17 +80,22 @@ public static class CentExamEndpoints
             Results.Ok(new { attemptId = await s.Resume(p.UserId(), ct) }));
         attempts.MapGet("/{id:guid}", async (Guid id, ClaimsPrincipal p, CentExamService s, CancellationToken ct) => Results.Ok(await s.Read(p.UserId(), id, false, ct)));
         attempts.MapGet("/{id:guid}/active-section", async (Guid id, ClaimsPrincipal p, CentExamService s, CancellationToken ct) => Results.Ok(await s.Read(p.UserId(), id, true, ct)));
+        attempts.MapPost("/{id:guid}/presence", async (Guid id, ExamPresence input, ClaimsPrincipal p, CentExamService s, CancellationToken ct) =>
+            Results.Ok(await s.Presence(p.UserId(), id, input, ct)));
         // JsonElement preserves missing vs explicit null selectedOptionId. Binding a
         // nullable string alone would silently interpret a missing field as a clear.
-        attempts.MapPut("/{id:guid}/answers", async (Guid id, JsonElement input, ClaimsPrincipal p, CentExamService s, CancellationToken ct) => {
+        attempts.MapPut("/{id:guid}/answers", async (Guid id, JsonElement input, ClaimsPrincipal p, CentExamService s, CancellationToken ct,
+            [FromHeader(Name = "X-Cent-Exam-Presence")] Guid? presenceId) => {
             ExamCommand command;
             try { command = input.Deserialize<ExamCommand>(CentExamJson.Options) ?? throw new JsonException(); }
             catch (JsonException) { throw new CentException(400, "invalid_answer", "Malformed answer command."); }
             command = command with { SelectionWasProvided = input.TryGetProperty("selectedOptionId", out _) };
-            return Results.Ok(await s.Command(p.UserId(), id, "answer", command, ct));
+            return Results.Ok(await s.Command(p.UserId(), id, "answer", command, ct, presenceId));
         });
-        attempts.MapPost("/{id:guid}/advance", async (Guid id, ExamCommand input, ClaimsPrincipal p, CentExamService s, CancellationToken ct) => Results.Ok(await s.Command(p.UserId(), id, "advance", input, ct)));
-        attempts.MapPost("/{id:guid}/complete", async (Guid id, ExamCommand input, ClaimsPrincipal p, CentExamService s, CancellationToken ct) => Results.Ok(await s.Command(p.UserId(), id, "complete", input, ct)));
+        attempts.MapPost("/{id:guid}/advance", async (Guid id, ExamCommand input, ClaimsPrincipal p, CentExamService s, CancellationToken ct,
+            [FromHeader(Name = "X-Cent-Exam-Presence")] Guid? presenceId) => Results.Ok(await s.Command(p.UserId(), id, "advance", input, ct, presenceId)));
+        attempts.MapPost("/{id:guid}/complete", async (Guid id, ExamCommand input, ClaimsPrincipal p, CentExamService s, CancellationToken ct,
+            [FromHeader(Name = "X-Cent-Exam-Presence")] Guid? presenceId) => Results.Ok(await s.Command(p.UserId(), id, "complete", input, ct, presenceId)));
         attempts.MapGet("/{id:guid}/result", async (Guid id, ClaimsPrincipal p, CentExamService s, CancellationToken ct) => Results.Ok(await s.Result(p.UserId(), id, ct)));
         attempts.MapGet("/{id:guid}/review", async (Guid id, ClaimsPrincipal p, CentExamService s, CancellationToken ct) => Results.Ok(await s.Review(p.UserId(), id, ct)));
         attempts.MapGet("/", async (Guid? cursor, int? limit, ClaimsPrincipal p, CentExamService s, CancellationToken ct) => Results.Ok(await s.History(p.UserId(), cursor, limit ?? 20, ct)));

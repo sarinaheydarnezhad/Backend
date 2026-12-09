@@ -75,6 +75,9 @@ public sealed class CentMockAttempt
     public int Revision { get; set; } = 1;
     public Guid? ActiveSectionId { get; set; }
     public DateTimeOffset? ActiveDeadline { get; set; }
+    public DateTimeOffset? PausedAt { get; set; }
+    public DateTimeOffset? PresenceUntil { get; set; }
+    public Guid? PresenceId { get; set; }
     public DateTimeOffset? EffectiveEndedAt { get; set; }
     public string? FinalizationReason { get; set; }
     public string? ResultJson { get; set; }

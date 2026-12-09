@@ -18,6 +18,40 @@ public sealed record ExamResult(int ContractVersion, Guid AttemptId, string Exam
 
 public static class CentExamEngine
 {
+    private static readonly TimeSpan PresenceDuration = TimeSpan.FromSeconds(15);
+
+    public static void StartPresence(CentExamRun run, DateTimeOffset now) =>
+        run.Mock.PresenceUntil = now + PresenceDuration;
+
+    public static void SetPresence(CentExamRun run, Guid presenceId, string action, DateTimeOffset now)
+    {
+        CentModule.Check(presenceId != Guid.Empty && action is "resume" or "heartbeat" or "pause", "Invalid exam presence.");
+        Reconcile(run, now);
+        var mock = run.Mock;
+        if (mock.Status != "ACTIVE") return;
+        if (action == "resume") {
+            if (mock.PausedAt is { } pausedAt) {
+                var section = run.Sections.Single(s => s.Id == mock.ActiveSectionId);
+                section.Deadline = mock.ActiveDeadline = section.Deadline!.Value + (now - pausedAt);
+            }
+            mock.PausedAt = null;
+            mock.PresenceId = presenceId;
+            StartPresence(run, now);
+        } else if (mock.PresenceId == presenceId && mock.PausedAt == null) {
+            if (action == "pause") Pause(mock, now);
+            else StartPresence(run, now);
+        } else if (action == "heartbeat") {
+            throw new CentException(409, "exam_presence_changed", "Resume the exam to restart its timer.");
+        }
+    }
+
+    private static void Pause(CentMockAttempt mock, DateTimeOffset at)
+    {
+        mock.PausedAt = at;
+        mock.PresenceUntil = null;
+        mock.PresenceId = null;
+    }
+
     public static void Activate(CentExamRun run, CentAttemptSection section, DateTimeOffset at)
     {
         section.State = "ACTIVE"; section.ActivatedAt = at; section.Deadline = at.AddSeconds(section.DurationSeconds);
@@ -27,13 +61,18 @@ public static class CentExamEngine
     {
         var lastObservation = run.Sections.Select(s => s.ProcessedAt ?? s.ActivatedAt ?? DateTimeOffset.MinValue)
             .Concat(run.Receipts.Select(r => CentExamJson.Read<ExamReceipt>(r.ReceiptJson).AcceptedAt)).Max();
-        CentModule.Check(now >= lastObservation, "Server clock moved backwards; exam state is retained.", 503, "temporarily_unavailable");
+        CentModule.Check(now >= lastObservation && (run.Mock.PausedAt is null || now >= run.Mock.PausedAt),
+            "Server clock moved backwards; exam state is retained.", 503, "temporarily_unavailable");
         if (run.Mock.Status == "SUBMITTING") { Finalize(run); return; }
         RestoreMissingActivation(run);
-        while (run.Mock.Status == "ACTIVE" && run.Mock.ActiveDeadline <= now) {
+        if (run.Mock.PausedAt != null) return;
+        var presenceExpired = run.Mock.PresenceUntil is { } until && until <= now;
+        var timingNow = presenceExpired ? run.Mock.PresenceUntil!.Value : now;
+        while (run.Mock.Status == "ACTIVE" && run.Mock.ActiveDeadline <= timingNow) {
             var section = run.Sections.Single(s => s.Id == run.Mock.ActiveSectionId);
             Close(run, section, "CLOSED_TIMEOUT", section.Deadline!.Value, now);
         }
+        if (presenceExpired && run.Mock.Status == "ACTIVE") Pause(run.Mock, timingNow);
     }
 
     private static void RestoreMissingActivation(CentExamRun run)
@@ -47,7 +86,7 @@ public static class CentExamEngine
         if (previous?.ClosedAt is { } closedAt && closedAt.AddSeconds(section.DurationSeconds) == deadline)
             Activate(run, section, closedAt);
     }
-    public static ExamReceipt Apply(CentExamRun run, string action, ExamCommand command, DateTimeOffset now)
+    public static ExamReceipt Apply(CentExamRun run, string action, ExamCommand command, DateTimeOffset now, Guid? presenceId = null)
     {
         CentModule.Check(command.CommandId != Guid.Empty && command.SectionId != Guid.Empty && command.ExpectedRevision > 0,
             "Command identity, section and revision are required.");
@@ -55,15 +94,18 @@ public static class CentExamEngine
         var hash = CentModule.Hash(CentExamJson.Write(new { action, command.SectionId, command.ExpectedRevision,
             command.QuestionId, command.SelectedOptionId, command.ConfirmForfeitRemainingTime, command.SelectionWasProvided }));
         var existing = run.Receipts.SingleOrDefault(r => r.CommandId == command.CommandId);
-        var requestedSectionTimedOut = run.Sections.Any(s => s.Id == command.SectionId && s.State == "ACTIVE" && s.Deadline <= now);
+        var activeSection = run.Sections.SingleOrDefault(s => s.Id == command.SectionId && s.State == "ACTIVE");
         // Reconciliation is durable even when a new input is rejected.
         Reconcile(run, now);
         if (existing is not null) {
             CentModule.Check(existing.PayloadHash == hash, "Command ID was used with another payload.", 409, "command_conflict");
             return CentExamJson.Read<ExamReceipt>(existing.ReceiptJson);
         }
-        CentModule.Check(!requestedSectionTimedOut, "This section reached its server deadline.", 409, "section_closed");
+        CentModule.Check(activeSection?.State != "CLOSED_TIMEOUT",
+            "This section reached its server deadline.", 409, "section_closed");
         CentModule.Check(run.Mock.Status == "ACTIVE", "This attempt is closed.", 409, "section_closed");
+        CentModule.Check(run.Mock.PausedAt == null && (run.Mock.PresenceUntil == null || run.Mock.PresenceId == presenceId && presenceId != null),
+            "Resume the exam to continue.", 409, "exam_presence_changed");
         var section = run.Sections.SingleOrDefault(s => s.Id == command.SectionId);
         CentModule.Check(section is not null && section.State == "ACTIVE" && run.Mock.ActiveSectionId == section.Id,
             "Only the active section can be changed.", 409, "section_not_active");
@@ -100,6 +142,7 @@ public static class CentExamEngine
         var next = run.Sections.SingleOrDefault(s => s.Order == section.Order + 1);
         if (next is not null) { Activate(run, next, effectiveAt); return; }
         run.Mock.ActiveSectionId = null; run.Mock.ActiveDeadline = null;
+        run.Mock.PresenceUntil = null; run.Mock.PresenceId = null;
         run.Mock.EffectiveEndedAt = effectiveAt;
         run.Mock.FinalizationReason = state == "CLOSED_TIMEOUT" ? "final_section_timeout" : "participant_submit";
         run.Mock.Status = "SUBMITTING";

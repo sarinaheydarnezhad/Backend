@@ -7,6 +7,50 @@ namespace Cent.Exam.Tests;
 public sealed class ExamEngineTests
 {
     [Fact]
+    public void Pausing_and_resuming_keeps_the_same_section_and_saved_answer()
+    {
+        var fixture = new ExamFixture();
+        var run = fixture.Run();
+        var start = fixture.Clock.Now;
+        var section = run.Sections[0];
+        var question = CentExamJson.Read<AssignedExamQuestion>(run.Questions[0].SnapshotJson).Question;
+        var firstPresence = Guid.NewGuid();
+        CentExamEngine.SetPresence(run, firstPresence, "resume", start);
+        var command = new ExamCommand(Guid.NewGuid(), section.Id, run.Mock.Revision, question.QuestionId, question.Options[0].Id);
+        CentExamEngine.Apply(run, "answer", command, start.AddSeconds(3), firstPresence);
+        CentExamEngine.SetPresence(run, firstPresence, "pause", start.AddSeconds(5));
+
+        var returnedAt = start.AddHours(2);
+        CentExamEngine.Reconcile(run, returnedAt);
+        Assert.Equal(start.AddSeconds(5), run.Mock.PausedAt);
+        Assert.Equal(section.Id, run.Mock.ActiveSectionId);
+        Assert.Equal(0, run.Questions[0].Answer);
+        Assert.Equal("exam_presence_changed", Assert.Throws<CentException>(() =>
+            CentExamEngine.Apply(run, "answer", command with { CommandId = Guid.NewGuid() }, returnedAt, firstPresence)).Code);
+
+        var secondPresence = Guid.NewGuid();
+        CentExamEngine.SetPresence(run, secondPresence, "resume", returnedAt);
+        CentExamEngine.SetPresence(run, firstPresence, "pause", returnedAt.AddSeconds(1));
+        Assert.Null(run.Mock.PausedAt);
+        Assert.Equal(returnedAt.AddSeconds(section.DurationSeconds - 5), section.Deadline);
+        Assert.Equal(section.Id, run.Mock.ActiveSectionId);
+        Assert.Equal(0, run.Questions[0].Answer);
+    }
+
+    [Fact]
+    public void A_lost_connection_freezes_at_the_server_presence_limit()
+    {
+        var fixture = new ExamFixture();
+        var run = fixture.Run();
+        var start = fixture.Clock.Now;
+        CentExamEngine.StartPresence(run, start);
+        CentExamEngine.Reconcile(run, start.AddHours(1));
+        Assert.Equal(start.AddSeconds(15), run.Mock.PausedAt);
+        Assert.Equal(run.Sections[0].Id, run.Mock.ActiveSectionId);
+        Assert.Equal("ACTIVE", run.Mock.Status);
+    }
+
+    [Fact]
     public void Both_blueprints_have_exact_order_quotas_and_independent_timing()
     {
         var old = CentExamBlueprints.Historical; var current = CentExamBlueprints.Current;

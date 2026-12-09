@@ -1886,6 +1886,15 @@ namespace Cent.Module.Migrations
                         .HasMaxLength(40)
                         .HasColumnType("nvarchar(40)");
 
+                    b.Property<DateTimeOffset?>("PausedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<Guid?>("PresenceId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset?>("PresenceUntil")
+                        .HasColumnType("datetimeoffset");
+
                     b.Property<string>("ResultJson")
                         .HasColumnType("nvarchar(max)");
 

@@ -98,6 +98,16 @@ app.UseSwaggerUI(options => options.SwaggerEndpoint("/openapi/v1.json", "Cent AP
 using (var scope = app.Services.CreateScope()) {
     var db = scope.ServiceProvider.GetRequiredService<CentDbContext>();
     await db.Database.EnsureCreatedAsync();
+    var mockColumns = await db.Database.SqlQueryRaw<string>("SELECT name AS Value FROM pragma_table_info('cent_mock_attempts')").ToListAsync();
+    if (!mockColumns.Contains("PausedAt")) {
+        await using var timingUpgrade = await db.Database.BeginTransactionAsync();
+        await db.Database.ExecuteSqlRawAsync("""
+            ALTER TABLE cent_mock_attempts ADD COLUMN PausedAt INTEGER NULL;
+            ALTER TABLE cent_mock_attempts ADD COLUMN PresenceUntil INTEGER NULL;
+            ALTER TABLE cent_mock_attempts ADD COLUMN PresenceId TEXT NULL;
+            """);
+        await timingUpgrade.CommitAsync();
+    }
     var releaseColumns = await db.Database.SqlQueryRaw<string>("SELECT name AS Value FROM pragma_table_info('cent_exam_content_releases')").ToListAsync();
     if (releaseColumns.Contains("ManifestJson")) {
         await using var releaseUpgrade = await db.Database.BeginTransactionAsync();

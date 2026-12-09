@@ -1175,6 +1175,18 @@ public sealed class AdminApiTests
             Assert.Equal(HttpStatusCode.Forbidden, (await f.Client.PostAsJsonAsync(attempts, request with { requestId = Guid.NewGuid() })).StatusCode);
             var secondPurchase = await Json(await f.Client.PostAsJsonAsync($"{publicExams}/{id}/checkout", new { }));
             Assert.NotEqual(request.requestId, secondPurchase.GetProperty("id").GetGuid());
+            var retake = await Json(await f.Client.PostAsJsonAsync(attempts, new {
+                requestId = Guid.NewGuid(), examVersionId = id, configurationRevision = id, retakeOf = attempt
+            }));
+            var retakeId = retake.GetProperty("attemptId").GetGuid();
+            Assert.NotEqual(attempt, retakeId);
+            Assert.Equal(attempt, (await Json(await f.Client.GetAsync($"{publicExams}/{id}/access"))).GetProperty("latestResultAttemptId").GetGuid());
+            (await f.Client.PostAsJsonAsync($"{attempts}/{retakeId}/complete", new {
+                commandId = Guid.NewGuid(), sectionId = retake.GetProperty("activeSection").GetProperty("sectionId").GetGuid(),
+                expectedRevision = retake.GetProperty("revision").GetInt32(), confirmForfeitRemainingTime = true,
+            })).EnsureSuccessStatusCode();
+            Assert.Equal(retakeId, (await Json(await f.Client.GetAsync($"{publicExams}/{id}/access"))).GetProperty("latestResultAttemptId").GetGuid());
+            Assert.Equal(attempt, (await Json(await f.Client.GetAsync($"{attempts}/{attempt}/result"))).GetProperty("attemptId").GetGuid());
         } else if (mode == "free") {
             f.As("ExamManager");
             var detail = await Json(await f.Client.GetAsync($"{admin}/assessments/{id}"));
@@ -1214,11 +1226,10 @@ public sealed class AdminApiTests
         Assert.Equal(720, restoredConfiguration.GetProperty("totalDurationSeconds").GetInt32());
         var result = await Json(await f.Client.GetAsync($"{attempts}/{attempt}/result"));
         Assert.Equal(attempt, result.GetProperty("attemptId").GetGuid());
-        var canReview = paid && !noPayment;
-        Assert.Equal(canReview, result.GetProperty("canReview").GetBoolean());
+        Assert.True(result.GetProperty("canReview").GetBoolean());
         var review = await f.Client.GetAsync($"{attempts}/{attempt}/review");
-        Assert.Equal(canReview ? HttpStatusCode.OK : HttpStatusCode.Forbidden, review.StatusCode);
-        if (canReview) Assert.Equal(bank.Id, Assert.Single((await Json(review)).GetProperty("questions").EnumerateArray())
+        Assert.Equal(HttpStatusCode.OK, review.StatusCode);
+        Assert.Equal(bank.Id, Assert.Single((await Json(review)).GetProperty("questions").EnumerateArray())
             .GetProperty("questionId").GetGuid());
     }
 }

@@ -219,19 +219,16 @@ public sealed class ExamApiTests
         var result = await Json(await http.GetAsync(path + "/result"));
         Assert.Equal("EXPIRED", result.GetProperty("status").GetString()); Assert.Equal("0.00", result.GetProperty("rawScore").GetString());
         Assert.Equal(65, result.GetProperty("unansweredCount").GetInt32()); Assert.Equal(JsonValueKind.Null, result.GetProperty("officialNormalisedScore").ValueKind);
-        Assert.False(result.GetProperty("canReview").GetBoolean());
-        var denied = await http.GetAsync(path + "/review");
-        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
-        var error = await Json(denied);
-        Assert.Equal("exam_review_payment_required", error.GetProperty("code").GetString());
-        Assert.False(error.TryGetProperty("questions", out _));
+        Assert.True(result.GetProperty("canReview").GetBoolean());
+        var review = await http.GetAsync(path + "/review");
+        Assert.Equal(HttpStatusCode.OK, review.StatusCode);
+        Assert.Equal(65, (await Json(review)).GetProperty("questions").GetArrayLength());
     }
     [Fact]
     public async Task Full_student_lifecycle_history_and_owner_review_use_frozen_server_results()
     {
         var f = new ExamFixture(); var (app, client) = await Host(f); await using var host = app; using var http = client;
         var requestId = Guid.NewGuid();
-        f.Store.PaidEntries.Add((f.Owner, f.Definition.ExamVersionId, requestId));
         var id = await f.Start(requestId); http.DefaultRequestHeaders.Authorization = new("Bearer", f.Owner.ToString());
         var path = $"/api/cent/v1/assessment/mock-attempts/{id}";
         for (var sectionIndex = 0; sectionIndex < 6; sectionIndex++) {
@@ -267,9 +264,22 @@ public sealed class ExamApiTests
         var history = await Json(await http.GetAsync("/api/cent/v1/assessment/mock-attempts/?limit=20")); Assert.Single(history.GetProperty("items").EnumerateArray());
         f.Clock.Now = f.Clock.Now.AddDays(50);
         Assert.Equal(result.GetRawText(), (await Json(await http.GetAsync(path + "/result"))).GetRawText());
+        const string starts = "/api/cent/v1/assessment/mock-attempts/";
+        var retake = new { requestId = Guid.NewGuid(), examVersionId = f.Definition.ExamVersionId,
+            configurationRevision = f.Definition.ConfigurationRevision, retakeOf = id };
         http.DefaultRequestHeaders.Authorization = new("Bearer", Guid.NewGuid().ToString());
         Assert.Equal(HttpStatusCode.NotFound, (await http.GetAsync(path + "/review")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await http.PostAsJsonAsync(starts, retake)).StatusCode);
         Assert.Empty((await Json(await http.GetAsync("/api/cent/v1/assessment/mock-attempts/?limit=20"))).GetProperty("items").EnumerateArray());
+        http.DefaultRequestHeaders.Authorization = new("Bearer", f.Owner.ToString());
+        var fresh = await Json(await http.PostAsJsonAsync(starts, retake));
+        var freshId = fresh.GetProperty("attemptId").GetGuid();
+        Assert.NotEqual(id, freshId);
+        Assert.Equal(1, fresh.GetProperty("activeSection").GetProperty("order").GetInt32());
+        Assert.Equal(freshId, (await Json(await http.PostAsJsonAsync(starts, retake))).GetProperty("attemptId").GetGuid());
+        Assert.All((await Json(await http.GetAsync($"{starts}{freshId}/active-section"))).GetProperty("questions").EnumerateArray(),
+            question => Assert.Equal(JsonValueKind.Null, question.GetProperty("selectedOptionId").ValueKind));
+        Assert.Equal(review.GetRawText(), (await Json(await http.GetAsync(path + "/review"))).GetRawText());
     }
 
     [Fact]
@@ -277,7 +287,6 @@ public sealed class ExamApiTests
     {
         var f = new ExamFixture(); var (app, client) = await Host(f); await using var host = app; using var http = client;
         var requestId = Guid.NewGuid();
-        f.Store.PaidEntries.Add((f.Owner, f.Definition.ExamVersionId, requestId));
         var id = await f.Start(requestId); var run = f.Store.Runs[id];
         http.DefaultRequestHeaders.Authorization = new("Bearer", f.Owner.ToString());
         var path = $"/api/cent/v1/assessment/mock-attempts/{id}";

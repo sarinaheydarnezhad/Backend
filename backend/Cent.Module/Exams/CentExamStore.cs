@@ -19,7 +19,8 @@ public interface ICentExamStore
     Task<Guid[]> ResumeCandidates(Guid owner, CancellationToken ct);
     Task<Guid[]> Due(DateTimeOffset now, CancellationToken ct);
     Task<Guid?> Owner(Guid attempt, CancellationToken ct);
-    Task<bool> IsPaidAttempt(Guid owner, string versionId, Guid requestId, CancellationToken ct);
+    Task<bool> HasResult(Guid owner, string versionId, Guid attemptId, CancellationToken ct);
+    Task<Guid?> ActiveAttempt(Guid owner, string versionId, CancellationToken ct);
     Task<bool> HasSubscription(Guid owner, CancellationToken ct) => Task.FromResult(false);
     Task AuthorizePaidStart(Guid owner, string versionId, Guid orderId, CancellationToken ct) =>
         throw new CentException(403, "exam_payment_required", "برای این تلاش باید هزینه آزمون را پرداخت کنید.");
@@ -44,25 +45,41 @@ public sealed class CentExamStore(CentDbContext db, TimeProvider clock) : ICentE
         db.Orders.Where(o => o.UserId == owner && o.ProductId == productId && o.Kind == CentAdminExamDrafts.PaidKind &&
             !db.Attempts.Any(a => a.UserId == owner && a.RequestId == o.Id));
 
+    private IQueryable<CentMockAttempt> VersionAttempts(Guid owner, string versionId) =>
+        from mock in db.MockAttempts.AsNoTracking() join attempt in db.Attempts.AsNoTracking() on mock.AttemptId equals attempt.Id
+        where attempt.UserId == owner && mock.ExamVersionId == versionId
+        select mock;
+
+    public Task<bool> HasResult(Guid owner, string versionId, Guid attemptId, CancellationToken ct) =>
+        VersionAttempts(owner, versionId).AnyAsync(a => a.AttemptId == attemptId && a.ResultJson != null, ct);
+
+    public Task<Guid?> ActiveAttempt(Guid owner, string versionId, CancellationToken ct) =>
+        ActivePaidAttempt(db, owner, versionId, ct);
+
     internal static Task<Guid?> ActivePaidAttempt(CentDbContext db, Guid owner, string versionId, CancellationToken ct) =>
-        (from mock in db.MockAttempts join attempt in db.Attempts on mock.AttemptId equals attempt.Id
+        (from mock in db.MockAttempts.AsNoTracking() join attempt in db.Attempts.AsNoTracking() on mock.AttemptId equals attempt.Id
          where attempt.UserId == owner && mock.ExamVersionId == versionId && (mock.Status == "ACTIVE" || mock.Status == "SUBMITTING")
+         orderby attempt.CreatedAt descending, attempt.Id descending
          select (Guid?)mock.AttemptId).FirstOrDefaultAsync(ct);
 
-    internal sealed record ExamPurchaseAccess(Guid? ActiveAttemptId, Guid? OrderId, Guid? PackageAttemptId, bool CanPurchase);
+    internal sealed record ExamPurchaseAccess(Guid? ActiveAttemptId, Guid? OrderId, Guid? PackageAttemptId, bool CanPurchase, Guid? LatestResultAttemptId);
 
     internal async Task<ExamPurchaseAccess> PaidAccess(Guid owner, string versionId, CancellationToken ct)
     {
-        CentModule.Check(CentAdminExamDrafts.HasProductId(versionId) && await db.ExamVersions.AnyAsync(v => v.Id == versionId &&
+        CentModule.Check(await db.ExamVersions.AnyAsync(v => v.Id == versionId &&
             (v.Status == "PUBLISHED" || v.Status == "ARCHIVED"), ct), "آزمون قابل خرید پیدا نشد.", 404);
+        var activeAttemptId = await ActiveAttempt(owner, versionId, ct);
+        var latestResult = await VersionAttempts(owner, versionId).Where(a => a.ResultJson != null)
+            .OrderByDescending(a => a.EffectiveEndedAt).ThenByDescending(a => a.AttemptId)
+            .Select(a => (Guid?)a.AttemptId).FirstOrDefaultAsync(ct);
+        if (!CentAdminExamDrafts.HasProductId(versionId)) return new(activeAttemptId, null, null, false, latestResult);
         var productId = CentAdminExamDrafts.ProductId(versionId);
-        var activeAttemptId = await ActivePaidAttempt(db, owner, versionId, ct);
         var packageAttemptId = await PackageAttempts(owner, versionId, clock.GetUtcNow().UtcDateTime).OrderBy(e => e.ExpiresAtUtc == null)
             .ThenBy(e => e.ExpiresAtUtc).ThenBy(e => e.Id).Select(e => (Guid?)e.Id).FirstOrDefaultAsync(ct);
         var orderId = await UnspentOrders(db, owner, productId).Where(o => o.Status == "PAID")
             .OrderBy(o => o.CreatedAt).Select(o => (Guid?)o.Id).FirstOrDefaultAsync(ct);
         var canPurchase = await db.Products.AnyAsync(p => p.Id == productId && p.Kind == CentAdminExamDrafts.PaidKind && p.Active, ct);
-        return new(activeAttemptId, orderId, packageAttemptId, canPurchase);
+        return new(activeAttemptId, orderId, packageAttemptId, canPurchase, latestResult);
     }
 
     private IQueryable<CentPackageExamAttempt> PackageAttempts(Guid owner, string versionId, DateTime nowUtc) =>
@@ -86,30 +103,13 @@ public sealed class CentExamStore(CentDbContext db, TimeProvider clock) : ICentE
 
     public Task<bool> HasSubscription(Guid owner, CancellationToken ct) => new CentAccess(db).HasSubscription(owner, ct);
 
-    public async Task<bool> IsPaidAttempt(Guid owner, string versionId, Guid requestId, CancellationToken ct)
-    {
-        // The attempt's request ID is the order or package credit consumed at start.
-        var paidOrders = db.Orders.Where(o => o.UserId == owner && o.Status == "PAID" &&
-            (o.AmountRial > 0 && o.Provider != CentGateway.NoPaymentProvider || o.AmountRial == 0 && o.DiscountCodeId != null));
-        if (CentAdminExamDrafts.HasProductId(versionId)) {
-            var productId = CentAdminExamDrafts.ProductId(versionId);
-            if (await paidOrders.AnyAsync(o => o.Id == requestId && o.ProductId == productId &&
-                o.Kind == CentAdminExamDrafts.PaidKind, ct)) return true;
-        }
-
-        return await (from credit in db.Set<CentPackageExamAttempt>()
-                      join order in paidOrders on credit.OrderId equals order.Id
-                      where credit.Id == requestId && credit.ExamVersionId == versionId && order.Kind == "SUBJECT_ORDER"
-                      select credit.Id).AnyAsync(ct);
-    }
-
     public async Task AuthorizePaidStart(Guid owner, string versionId, Guid orderId, CancellationToken ct)
     {
         var productId = CentAdminExamDrafts.ProductId(versionId);
         CentModule.Check(await PackageAttempts(owner, versionId, clock.GetUtcNow().UtcDateTime).AnyAsync(e => e.Id == orderId, ct) ||
             await UnspentOrders(db, owner, productId).AnyAsync(o => o.Id == orderId && o.Status == "PAID", ct),
             "برای این تلاش باید آزمون یا بستهٔ شامل آن را خریداری کنید.", 403, "exam_payment_required");
-        CentModule.Check(await ActivePaidAttempt(db, owner, versionId, ct) is null,
+        CentModule.Check(await ActiveAttempt(owner, versionId, ct) is null,
             "ابتدا تلاش فعلی را ادامه دهید.", 409, "exam_attempt_active");
     }
     public async Task<T> Start<T>(Guid owner, Guid requestId,
@@ -203,7 +203,7 @@ public sealed class CentExamStore(CentDbContext db, TimeProvider clock) : ICentE
          orderby a.CreatedAt descending, a.Id descending
          select a.Id).ToArrayAsync(ct);
     public Task<Guid[]> Due(DateTimeOffset now, CancellationToken ct) => db.MockAttempts.AsNoTracking()
-        .Where(m => (m.Status == "ACTIVE" && m.ActiveDeadline <= now) || m.Status == "SUBMITTING")
+        .Where(m => (m.Status == "ACTIVE" && m.PausedAt == null && (m.ActiveDeadline <= now || m.PresenceUntil <= now)) || m.Status == "SUBMITTING")
         .OrderBy(m => m.ActiveDeadline).Select(m => m.AttemptId).Take(100).ToArrayAsync(ct);
     public Task<Guid?> Owner(Guid attempt, CancellationToken ct) => db.Attempts.AsNoTracking().Where(a => a.Id == attempt && a.Kind == "mock")
         .Select(a => (Guid?)a.UserId).SingleOrDefaultAsync(ct);

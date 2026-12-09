@@ -12,7 +12,7 @@ public sealed class CurriculumReleaseTests
 {
     private static Corpus Package() => CentCurriculumImporter.Bundled();
     [Fact]
-    public async Task Mock_admission_preserves_subscription_entry_without_unlocking_answer_review()
+    public async Task Mock_admission_checks_subscription_for_entry_and_allows_owner_review_after_completion()
     {
         using var connection = new SqliteConnection("Data Source=:memory:"); await connection.OpenAsync();
         using var db = new ReleaseTestContext(new DbContextOptionsBuilder<CentDbContext>().UseSqlite(connection).Options);
@@ -33,8 +33,7 @@ public sealed class CurriculumReleaseTests
         var fixture = new ExamFixture(); var id = await fixture.Start(); fixture.Clock.Now = fixture.Clock.Now.AddMinutes(141);
         var service = new CentExamService(fixture.Store, admission);
         Assert.NotNull(await service.Result(fixture.Owner, id, default));
-        Assert.Equal("exam_review_payment_required",
-            (await Assert.ThrowsAsync<CentException>(() => service.Review(fixture.Owner, id, default))).Code);
+        Assert.NotNull(await service.Review(fixture.Owner, id, default));
         Assert.Equal(404, (await Assert.ThrowsAsync<CentException>(() => service.Review(Guid.NewGuid(), id, default))).Status);
     }
     [Fact]

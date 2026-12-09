@@ -9,6 +9,42 @@ namespace Cent.Exam.Tests;
 
 public sealed class ExamServiceTests
 {
+    [Fact]
+    public async Task Paused_attempt_can_resume_after_reopening_the_database_context()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        var options = new DbContextOptionsBuilder<CentDbContext>().UseSqlite(connection).Options;
+        var fixture = new ExamFixture();
+        var run = fixture.Run();
+        var firstPresence = Guid.NewGuid();
+        var section = run.Sections[0];
+        await using (var db = new ReleaseTestContext(options)) {
+            await SeedRelationalAttempt(db, run);
+            var service = new CentExamService(new CentExamStore(db, fixture.Clock), fixture.Admission);
+            await service.Presence(fixture.Owner, run.Attempt.Id, new(firstPresence, "resume"), default);
+            var assigned = CentExamJson.Read<AssignedExamQuestion>(run.Questions[0].SnapshotJson).Question;
+            await service.Command(fixture.Owner, run.Attempt.Id, "answer", new(Guid.NewGuid(), section.Id, 1, assigned.QuestionId,
+                assigned.Options[0].Id), default, firstPresence);
+            fixture.Clock.Now = fixture.Clock.Now.AddSeconds(4);
+            await service.Presence(fixture.Owner, run.Attempt.Id, new(firstPresence, "pause"), default);
+        }
+
+        fixture.Clock.Now = fixture.Clock.Now.AddDays(1);
+        await using var reopened = new ReleaseTestContext(options);
+        var store = new CentExamStore(reopened, fixture.Clock);
+        var resumedService = new CentExamService(store, fixture.Admission);
+        Assert.Empty(await store.Due(fixture.Clock.Now, default));
+        Assert.Equal(run.Attempt.Id, await resumedService.Resume(fixture.Owner, default));
+        var secondPresence = Guid.NewGuid();
+        await resumedService.Presence(fixture.Owner, run.Attempt.Id, new(secondPresence, "resume"), default);
+        var content = JsonSerializer.SerializeToElement(
+            await resumedService.Presence(fixture.Owner, run.Attempt.Id, new(secondPresence, "heartbeat"), default), CentExamJson.Options);
+        Assert.Equal(section.Id, content.GetProperty("sectionId").GetGuid());
+        Assert.Equal(fixture.Clock.Now.AddSeconds(section.DurationSeconds - 4), content.GetProperty("deadline").GetDateTimeOffset());
+        Assert.NotEqual(JsonValueKind.Null, content.GetProperty("questions")[0].GetProperty("selectedOptionId").ValueKind);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

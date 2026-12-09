@@ -20,8 +20,7 @@ public sealed class PendingCentMockAdmission : ICentMockAdmission
 }
 
 // Phase 4 reuses the existing simulator access decision; it creates no new grant,
-// product or unrestricted start path. Content/publication gates still apply before
-// admission. Answer review separately checks the purchase for the completed attempt.
+// product or unrestricted start path. Content and publication gates still apply before admission.
 public sealed class ExistingCentMockAdmission(CentAccess access, IConfiguration? config = null) : ICentMockAdmission
 {
     public bool IsConfigured => true;
@@ -35,7 +34,8 @@ public sealed class ExistingCentMockAdmission(CentAccess access, IConfiguration?
     }
     public Task AuthorizeReview(Guid owner, Guid attempt, CancellationToken ct) => Task.CompletedTask;
 }
-public sealed record StartMockExam(Guid RequestId, string ExamVersionId, string ConfigurationRevision);
+public sealed record StartMockExam(Guid RequestId, string ExamVersionId, string ConfigurationRevision, bool PauseWhenAway = false, Guid? RetakeOf = null);
+public sealed record ExamPresence(Guid PresenceId, string Action);
 public sealed record StartedMockExam(bool Created, object State);
 
 public sealed class CentExamService(ICentExamStore store, ICentMockAdmission admission)
@@ -127,21 +127,29 @@ public sealed class CentExamService(ICentExamStore store, ICentMockAdmission adm
                 row.SyllabusRevisionId == d.SyllabusRevisionId && row.ContentReleaseId == d.ContentReleaseId,
                 "Definition metadata does not match its immutable payload.", 409, "exam_unavailable");
             CentModule.Check(await Unavailable(row, d, ct) is null, "Exam policies/content are not activated.", 409, "exam_unavailable");
+            if (input.RetakeOf is { } previous) {
+                CentModule.Check(await store.HasResult(owner, row.Id, previous, ct),
+                    "نتیجهٔ قبلی این آزمون پیدا نشد.", 404, "exam_retake_not_found");
+                CentModule.Check(await store.ActiveAttempt(owner, row.Id, ct) is null,
+                    "ابتدا تلاش فعلی را ادامه دهید.", 409, "exam_attempt_active");
+            }
             if (draft is not null) {
                 if (draft.SubscriptionOnly) CentModule.Check(await store.HasSubscription(owner, ct),
                     "برای شروع این آزمون اشتراک فعال لازم است.", 403, "exam_access_required");
-                if (CentAdminExamDrafts.StorePrice(row, draft).Price > 0 || row.PackageOnly)
+                if (input.RetakeOf == null && (CentAdminExamDrafts.StorePrice(row, draft).Price > 0 || row.PackageOnly))
                     await store.AuthorizePaidStart(owner, row.Id, input.RequestId, ct);
                 CentModule.Check((await store.Version(row.Id, ct))?.Revision == row.Revision,
                     "Exam configuration changed; reload before starting.", 409, "configuration_changed");
                 var bankRun = CentExamAssembly.Assemble(owner, input.RequestId, d, CentAdminExamDrafts.Manifest(d, draft),
                     CentAdminExamDrafts.BankPolicy, now, bankExam: true);
+                if (input.PauseWhenAway) CentExamEngine.StartPresence(bankRun, now);
                 return (bankRun, new StartedMockExam(true, State(bankRun, now)));
             }
             var policyId = await admission.AuthorizeStart(owner, d, ct);
             var release = await store.Release(d.ContentReleaseId!, ct);
             var run = CentExamAssembly.Assemble(owner, input.RequestId, d,
                 await CentExamReleaseContent.Resolve(release!, store.BankQuestions, ct), policyId, now);
+            if (input.PauseWhenAway) CentExamEngine.StartPresence(run, now);
             return (run, new StartedMockExam(true, State(run, now)));
         }, ct);
     }
@@ -149,17 +157,22 @@ public sealed class CentExamService(ICentExamStore store, ICentMockAdmission adm
         CentExamEngine.Reconcile(run, now);
         return content ? ActiveContent(run, now) : State(run, now);
     }, ct);
-    public Task<object> Command(Guid owner, Guid id, string action, ExamCommand input, CancellationToken ct) =>
+    public Task<object> Presence(Guid owner, Guid id, ExamPresence input, CancellationToken ct) =>
+        store.Execute(owner, id, (run, now) => {
+            CentExamEngine.SetPresence(run, input.PresenceId, input.Action, now);
+            return input.Action == "heartbeat" ? ActiveContent(run, now) : State(run, now);
+        }, ct);
+    public Task<object> Command(Guid owner, Guid id, string action, ExamCommand input, CancellationToken ct, Guid? presenceId = null) =>
         store.Execute(owner, id, (run, now) => {
             ExamReceipt receipt;
-            try { receipt = CentExamEngine.Apply(run, action, input, now); }
+            try { receipt = CentExamEngine.Apply(run, action, input, now, presenceId); }
             catch (CentException e) { e.Data["currentState"] = State(run, now); throw; }
             return (object)new { receipt, currentState = State(run, now),
                 resultPath = run.Mock.Status is "COMPLETED" or "EXPIRED" ? $"/api/cent/v1/assessment/mock-attempts/{id}/result" : null };
         }, ct);
     public async Task<object> Result(Guid owner, Guid id, CancellationToken ct)
     {
-        var (resultJson, versionId, requestId) = await FinalizedAttempt(owner, id, ct);
+        var resultJson = await FinalizedResult(owner, id, ct);
         var result = CentExamJson.Read<ExamResult>(resultJson);
         // Flatten counts according to A6; ResultJson is retained verbatim and never recomputed.
         var json = JsonSerializer.SerializeToNode(result, CentExamJson.Options)!.AsObject();
@@ -168,23 +181,21 @@ public sealed class CentExamService(ICentExamStore store, ICentMockAdmission adm
         json["comparability"] = JsonSerializer.SerializeToNode(new { signatureId = (string?)null,
             eligibleForCompletedTrend = false, caveat = "Uncalibrated Itatest practice forms; no official equivalence. Comparison cohort is not approved." }, CentExamJson.Options);
         if (result.ResultBasis is null) json["scoreUnavailableReason"] = "no_score_policy";
-        json["canReview"] = await store.IsPaidAttempt(owner, versionId, requestId, ct);
+        json["canReview"] = true;
         return json;
     }
 
-    private Task<(string ResultJson, string VersionId, Guid RequestId)> FinalizedAttempt(Guid owner, Guid id, CancellationToken ct) =>
+    private Task<string> FinalizedResult(Guid owner, Guid id, CancellationToken ct) =>
         store.Execute(owner, id, (run, now) => {
             CentExamEngine.Reconcile(run, now);
             CentModule.Check(run.Mock.ResultJson is not null, "The attempt is not finalized.", 409, "attempt_not_finalized");
-            return (run.Mock.ResultJson!, run.Mock.ExamVersionId, run.Attempt.RequestId);
+            return run.Mock.ResultJson!;
         }, ct);
 
     public async Task<object> Review(Guid owner, Guid id, CancellationToken ct)
     {
         // Lookup/terminal guard precedes policy authorization: foreign resources always 404.
-        var (_, versionId, requestId) = await FinalizedAttempt(owner, id, ct);
-        CentModule.Check(await store.IsPaidAttempt(owner, versionId, requestId, ct),
-            "Answer review requires a paid entry for this attempt.", 403, "exam_review_payment_required");
+        await FinalizedResult(owner, id, ct);
         await admission.AuthorizeReview(owner, id, ct);
         return await store.Execute(owner, id, (run, now) => {
             var rules = run.Rules;
@@ -228,7 +239,7 @@ public sealed class CentExamService(ICentExamStore store, ICentMockAdmission adm
             s.QuestionCount, s.DurationSeconds, s.State, s.ActivatedAt, s.Deadline, s.ClosedAt, s.ProcessedAt };
         return new { contractVersion = 1, attemptId = run.Attempt.Id, label = rules.Definition.Label, run.Mock.ExamVersionId, run.Mock.ConfigurationRevision,
             rules.RulesSnapshotId, rules.Definition.ContentReleaseId, run.Mock.Status, run.Mock.Revision, serverNow = now,
-            run.Mock.ActiveSectionId, activeSection = run.Sections.Where(s => s.Id == run.Mock.ActiveSectionId).Select(Section).SingleOrDefault(),
+            run.Mock.PausedAt, run.Mock.ActiveSectionId, activeSection = run.Sections.Where(s => s.Id == run.Mock.ActiveSectionId).Select(Section).SingleOrDefault(),
             sections = run.Sections.OrderBy(s => s.Order).Select(Section).ToArray(), run.Mock.EffectiveEndedAt,
             run.Mock.FinalizationReason, officialSessionId = (string?)null, macroPeriodId = (string?)null };
     }

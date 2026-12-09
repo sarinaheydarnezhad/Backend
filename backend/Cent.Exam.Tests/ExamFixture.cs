@@ -55,7 +55,6 @@ public sealed class MemoryExamStore : ICentExamStore
     private readonly SemaphoreSlim gate = new(1, 1);
     private readonly ExamClock clock;
     public Dictionary<Guid, CentExamRun> Runs { get; } = [];
-    public HashSet<(Guid Owner, string VersionId, Guid RequestId)> PaidEntries { get; } = [];
     public CentExamVersion Version { get; }
     public CentExamContentRelease Content { get; }
     public CentQuestion[] Questions { get; }
@@ -76,8 +75,12 @@ public sealed class MemoryExamStore : ICentExamStore
         }).ToArray();
     }
     public Task<CentExamVersion[]> Versions(CancellationToken ct) => Task.FromResult(new[] { Version });
-    public Task<bool> IsPaidAttempt(Guid owner, string versionId, Guid requestId, CancellationToken ct) =>
-        Task.FromResult(PaidEntries.Contains((owner, versionId, requestId)));
+    public Task<bool> HasResult(Guid owner, string versionId, Guid attemptId, CancellationToken ct) =>
+        Task.FromResult(Runs.TryGetValue(attemptId, out var run) && run.Attempt.UserId == owner &&
+            run.Mock.ExamVersionId == versionId && run.Mock.ResultJson != null);
+    public Task<Guid?> ActiveAttempt(Guid owner, string versionId, CancellationToken ct) =>
+        Task.FromResult(Runs.Values.Where(run => run.Attempt.UserId == owner && run.Mock.ExamVersionId == versionId &&
+            run.Mock.Status is "ACTIVE" or "SUBMITTING").Select(run => (Guid?)run.Attempt.Id).FirstOrDefault());
     public Task<CentExamContentRelease?> Release(string id, CancellationToken ct) => Task.FromResult<CentExamContentRelease?>(id == Content.Id ? Content : null);
     public Task<CentQuestion[]> BankQuestions(Guid[] ids, CancellationToken ct) =>
         Task.FromResult(Questions.Where(q => ids.Contains(q.Id)).ToArray());
