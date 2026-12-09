@@ -18,7 +18,7 @@ public sealed class PublishedPracticeTests
         await new CentCurriculumImporter(db).Import(includeReviewed: false);
         await db.Questions.ExecuteUpdateAsync(q => q.SetProperty(x => x.Active, false));
         var topic = await db.Topics.FirstAsync(t => t.CourseCode == "math");
-        var otherTopic = await db.Topics.FirstAsync(t => t.CourseCode == "math" && t.Id != topic.Id);
+        var otherTopic = await db.Topics.FirstAsync(t => t.CourseCode == "math" && t.ChapterId != topic.ChapterId);
         CentQuestion Item(Guid? topicId, bool active = true, string kind = "practice", string? importKey = null) => new() {
             Subject = "math", TopicId = topicId, Topic = topic.Title, Active = active, Kind = kind,
             ImportKey = importKey, Text = "Verified source question", OptionsJson = """["One","Two","Three"]""",
@@ -45,6 +45,15 @@ public sealed class PublishedPracticeTests
         var started = Json(await practice.Start(user.Id, "practice", request, default, "math", topic.Id, "passage-v1"));
         var issued = Assert.Single(started.GetProperty("questions").EnumerateArray());
         Assert.Equal(accepted.Id, issued.GetProperty("id").GetGuid());
+        var learning = new CentLearning(db);
+        Assert.Empty(await learning.PracticedChapters(user.Id, default));
+        var chapterAttempt = Json(await practice.Start(user.Id, "practice", Guid.NewGuid(), default, "math",
+            contentContract: "passage-v1", chapterId: topic.ChapterId));
+        Assert.Equal(accepted.Id, Assert.Single(chapterAttempt.GetProperty("questions").EnumerateArray()).GetProperty("id").GetGuid());
+        await practice.Submit(user.Id, chapterAttempt.GetProperty("id").GetGuid(), new(), default);
+        Assert.Empty(await learning.PracticedChapters(user.Id, default));
+        Assert.Equal(400, (await Assert.ThrowsAsync<CentException>(() => practice.Start(user.Id, "practice", Guid.NewGuid(), default,
+            "physics", contentContract: "passage-v1", chapterId: topic.ChapterId))).Status);
         Assert.DoesNotContain("correctAnswer", started.GetRawText());
         Assert.DoesNotContain("explanation", started.GetRawText());
         accepted.Active = false; accepted.Text = "Subsequent editorial revision"; accepted.CorrectAnswer = 0;
@@ -53,6 +62,8 @@ public sealed class PublishedPracticeTests
             "math", topic.Id, "passage-v1")).GetRawText());
         var outcome = Json(await practice.Submit(user.Id, started.GetProperty("id").GetGuid(), new() { [accepted.Id] = 1 }, default));
         Assert.Equal(100, outcome.GetProperty("result").GetProperty("percentage").GetInt32());
+        Assert.Equal(new[] { topic.ChapterId }, await learning.PracticedChapters(user.Id, default));
+        Assert.Empty(await learning.PracticedChapters(Guid.NewGuid(), default));
         var reviewed = Assert.Single(outcome.GetProperty("review").EnumerateArray());
         Assert.Equal("Original verified solution", reviewed.GetProperty("explanation").GetString());
         Assert.Equal("exam_not_ready", (await Assert.ThrowsAsync<CentException>(() => practice.Start(user.Id, "practice", Guid.NewGuid(), default,

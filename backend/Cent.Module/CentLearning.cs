@@ -13,6 +13,17 @@ public sealed record TopicMastery(Guid Id, Guid ChapterId, string Course, string
 
 public sealed class CentLearning(CentDbContext db)
 {
+    public async Task<Guid[]> PracticedChapters(Guid userId, CancellationToken ct)
+    {
+        var snapshots = await (from q in db.AttemptQuestions.AsNoTracking()
+            join a in db.Attempts.AsNoTracking() on q.AttemptId equals a.Id
+            where a.UserId == userId && a.Kind == "practice" && a.SubmittedAt != null && q.Answer != null
+            select q.SnapshotJson).ToListAsync(ct);
+        var practicedTopics = snapshots.Select(s => JsonSerializer.Deserialize<QuestionSnapshot>(s, CentPractice.Json)!)
+            .Where(q => q.TopicId != null).Select(q => q.TopicId!.Value).Distinct().ToArray();
+        return await db.Topics.AsNoTracking().Where(t => practicedTopics.Contains(t.Id))
+            .Select(t => t.ChapterId).Distinct().ToArrayAsync(ct);
+    }
     // The latest answer to each distinct question counts once. Repetition cannot increase evidence.
     // Submitted practice and assessment answers both contribute to provisional progress.
     public async Task<object> Mastery(Guid userId, CancellationToken ct, string? syllabusRevisionId = null)
@@ -97,6 +108,8 @@ public static class CentLearningEndpoints
         })); // Public outlines expose metadata; source text still requires purchased access.
         group.MapGet("/me/mastery", async (ClaimsPrincipal p, CentLearning service, CancellationToken ct, string? syllabusRevisionId) => Results.Ok(await service.Mastery(p.UserId(), ct, syllabusRevisionId)))
             .RequireAuthorization("CentUser");
+        group.MapGet("/me/chapter-practice", async (ClaimsPrincipal p, CentLearning service, CancellationToken ct) =>
+            Results.Ok(new { chapterIds = await service.PracticedChapters(p.UserId(), ct) })).RequireAuthorization("CentUser");
         group.MapPost("/admin/curriculum/import", async (ClaimsPrincipal p, CentDbContext db, CancellationToken ct) => {
             var result = await new CentCurriculumImporter(db).Import(ct);
             CentAdminEndpoints.Audit(db, p, "IMPORT_CURRICULUM", Guid.Empty);
