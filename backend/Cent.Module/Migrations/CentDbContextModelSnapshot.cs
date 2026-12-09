@@ -106,6 +106,15 @@ namespace Cent.Module.Migrations
                     b.Property<DateTimeOffset?>("SubmittedAt")
                         .HasColumnType("datetimeoffset");
 
+                    b.Property<DateTimeOffset?>("TimedDeadline")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<Guid?>("TimingLeaseId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset?>("TimingLeaseUntil")
+                        .HasColumnType("datetimeoffset");
+
                     b.Property<Guid>("UserId")
                         .HasColumnType("uniqueidentifier");
 
@@ -743,6 +752,10 @@ namespace Cent.Module.Migrations
 
                     b.Property<string>("FigureSvg")
                         .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("ImageFile")
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(max)");
 
                     b.Property<string>("ImportKey")
                         .HasMaxLength(300)

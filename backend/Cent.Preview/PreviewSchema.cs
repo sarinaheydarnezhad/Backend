@@ -16,10 +16,11 @@ internal static class PreviewSchema
                 ["TopicId"] = "TEXT NULL REFERENCES cent_topics(Id)",
                 ["SourceSectionId"] = "TEXT NULL REFERENCES cent_source_sections(Id)",
                 ["SourceExerciseId"] = "TEXT NULL REFERENCES cent_source_exercises(Id)",
-                ["ImportKey"] = "TEXT NULL", ["Origin"] = "TEXT NOT NULL DEFAULT 'manual'", ["FigureSvg"] = "TEXT NULL"
+                ["ImportKey"] = "TEXT NULL", ["Origin"] = "TEXT NOT NULL DEFAULT 'manual'", ["FigureSvg"] = "TEXT NULL", ["ImageFile"] = "TEXT NULL"
             },
             ["cent_documents"] = new() { ["SourceId"] = "TEXT NULL REFERENCES cent_sources(Id)" },
-            ["cent_attempts"] = new() { ["CourseCodesJson"] = "TEXT NOT NULL DEFAULT '[]'", ["AssessmentMode"] = "TEXT NOT NULL DEFAULT 'overview'", ["DurationMinutes"] = "INTEGER NOT NULL DEFAULT 60" }
+            ["cent_attempts"] = new() { ["CourseCodesJson"] = "TEXT NOT NULL DEFAULT '[]'", ["AssessmentMode"] = "TEXT NOT NULL DEFAULT 'overview'", ["DurationMinutes"] = "INTEGER NOT NULL DEFAULT 60",
+                ["TimedDeadline"] = "INTEGER NULL", ["TimingLeaseUntil"] = "INTEGER NULL", ["TimingLeaseId"] = "TEXT NULL" }
         };
         foreach (var (table, columns) in additions) {
             await using var command = connection.CreateCommand(); command.Transaction = transaction; command.CommandText = $"PRAGMA table_info(\"{table}\")";

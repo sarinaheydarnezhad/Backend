@@ -200,7 +200,7 @@ public static class CentAdminConsole
                 (status == null || status == "" || status == "published" && x.Active || status == "draft" && !x.Active) &&
                 (id == null || x.Id == id) && (subject == null || x.Subject == subject) && (kind == null || x.Kind == kind) && (topicId == null || x.TopicId == topicId) && (topic == null || x.Topic == topic)).OrderBy(x => x.Subject).ThenBy(x => x.Id)
                 .Select(x => new { x.Id, x.Subject, topic = db.Topics.Where(t => t.Id == x.TopicId).Select(t => t.Title).FirstOrDefault() ?? x.Topic,
-                    x.TopicId, x.Difficulty, x.Text, x.OptionsJson, x.CorrectAnswer, x.Explanation, x.FigureSvg, x.Kind, x.Active, managedByRelease = x.ImportKey != null }), page, size, ct));
+                    x.TopicId, x.Difficulty, x.Text, x.OptionsJson, x.CorrectAnswer, x.Explanation, x.FigureSvg, x.ImageFile, x.Kind, x.Active, managedByRelease = x.ImportKey != null }), page, size, ct));
         }).RequireAuthorization("CentAdmin:exams");
         admin.MapGet("/curriculum", async (CentDbContext db, CancellationToken ct) => Results.Ok(new {
             courses = await db.Courses.AsNoTracking().OrderBy(x => x.SortOrder).ToListAsync(ct), sources = await db.Sources.CountAsync(ct),

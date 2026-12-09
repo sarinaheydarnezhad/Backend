@@ -165,6 +165,7 @@ public sealed class CentQuestion
     public string? ImportKey { get; set; }
     public string Origin { get; set; } = "manual";
     public string? FigureSvg { get; set; }
+    public string? ImageFile { get; set; }
     public string Topic { get; set; } = "";
     public string Difficulty { get; set; } = "medium";
     public string Text { get; set; } = "";
@@ -184,6 +185,9 @@ public sealed class CentAttempt
     public string CourseCodesJson { get; set; } = "[]";
     public string AssessmentMode { get; set; } = "overview";
     public int DurationMinutes { get; set; } = 60;
+    public DateTimeOffset? TimedDeadline { get; set; }
+    public DateTimeOffset? TimingLeaseUntil { get; set; }
+    public Guid? TimingLeaseId { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset? SubmittedAt { get; set; }
     public string? ResultJson { get; set; }

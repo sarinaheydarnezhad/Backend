@@ -25,6 +25,8 @@ public sealed class PublishedPracticeTests
             CorrectAnswer = 1, Explanation = "Original verified solution"
         };
         var accepted = Item(topic.Id);
+        const string image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC";
+        accepted.ImageFile = image;
         db.AddRange(accepted, Item(topic.Id, active: false), Item(otherTopic.Id), Item(topic.Id, kind: "simulator"),
             Item(topic.Id, importKey: "unreviewed-release-item"), Item(null));
         var user = new CentUser { Email = "pdf-practice@example.invalid", NormalizedEmail = "PDF-PRACTICE@EXAMPLE.INVALID" };
@@ -45,6 +47,7 @@ public sealed class PublishedPracticeTests
         var started = Json(await practice.Start(user.Id, "practice", request, default, "math", topic.Id, "passage-v1"));
         var issued = Assert.Single(started.GetProperty("questions").EnumerateArray());
         Assert.Equal(accepted.Id, issued.GetProperty("id").GetGuid());
+        Assert.Equal(image, issued.GetProperty("imageFile").GetString());
         var learning = new CentLearning(db);
         Assert.Empty(await learning.PracticedChapters(user.Id, default));
         var chapterAttempt = Json(await practice.Start(user.Id, "practice", Guid.NewGuid(), default, "math",
@@ -57,15 +60,20 @@ public sealed class PublishedPracticeTests
         Assert.DoesNotContain("correctAnswer", started.GetRawText());
         Assert.DoesNotContain("explanation", started.GetRawText());
         accepted.Active = false; accepted.Text = "Subsequent editorial revision"; accepted.CorrectAnswer = 0;
-        accepted.Explanation = "Subsequent solution"; await db.SaveChangesAsync();
+        accepted.Explanation = "Subsequent solution"; accepted.ImageFile = null; await db.SaveChangesAsync();
         Assert.Equal(started.GetRawText(), Json(await practice.Start(user.Id, "practice", request, default,
             "math", topic.Id, "passage-v1")).GetRawText());
+        var attemptId = started.GetProperty("id").GetGuid();
+        Assert.Equal(started.GetRawText(), Json(await practice.Resume(user.Id, attemptId, default)).GetRawText());
+        Assert.Equal(404, (await Assert.ThrowsAsync<CentException>(() => practice.Resume(Guid.NewGuid(), attemptId, default))).Status);
         var outcome = Json(await practice.Submit(user.Id, started.GetProperty("id").GetGuid(), new() { [accepted.Id] = 1 }, default));
         Assert.Equal(100, outcome.GetProperty("result").GetProperty("percentage").GetInt32());
         Assert.Equal(new[] { topic.ChapterId }, await learning.PracticedChapters(user.Id, default));
         Assert.Empty(await learning.PracticedChapters(Guid.NewGuid(), default));
         var reviewed = Assert.Single(outcome.GetProperty("review").EnumerateArray());
         Assert.Equal("Original verified solution", reviewed.GetProperty("explanation").GetString());
+        Assert.Equal(image, reviewed.GetProperty("imageFile").GetString());
+        Assert.Equal(404, (await Assert.ThrowsAsync<CentException>(() => practice.Resume(user.Id, attemptId, default))).Status);
         Assert.Equal("exam_not_ready", (await Assert.ThrowsAsync<CentException>(() => practice.Start(user.Id, "practice", Guid.NewGuid(), default,
             "math", topic.Id, "passage-v1"))).Code);
     }

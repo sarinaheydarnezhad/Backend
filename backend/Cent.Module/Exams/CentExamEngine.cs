@@ -23,6 +23,8 @@ public static class CentExamEngine
     public static void StartPresence(CentExamRun run, DateTimeOffset now) =>
         run.Mock.PresenceUntil = now + PresenceDuration;
 
+    internal static void StartPaused(CentExamRun run, DateTimeOffset now) => Pause(run.Mock, now);
+
     public static void SetPresence(CentExamRun run, Guid presenceId, string action, DateTimeOffset now)
     {
         CentModule.Check(presenceId != Guid.Empty && action is "resume" or "heartbeat" or "pause", "Invalid exam presence.");

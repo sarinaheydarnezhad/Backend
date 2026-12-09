@@ -98,6 +98,16 @@ app.UseSwaggerUI(options => options.SwaggerEndpoint("/openapi/v1.json", "Cent AP
 using (var scope = app.Services.CreateScope()) {
     var db = scope.ServiceProvider.GetRequiredService<CentDbContext>();
     await db.Database.EnsureCreatedAsync();
+    var attemptColumns = await db.Database.SqlQueryRaw<string>("SELECT name AS Value FROM pragma_table_info('cent_attempts')").ToListAsync();
+    if (!attemptColumns.Contains("TimedDeadline")) {
+        await using var timingUpgrade = await db.Database.BeginTransactionAsync();
+        await db.Database.ExecuteSqlRawAsync("""
+            ALTER TABLE cent_attempts ADD COLUMN TimedDeadline INTEGER NULL;
+            ALTER TABLE cent_attempts ADD COLUMN TimingLeaseUntil INTEGER NULL;
+            ALTER TABLE cent_attempts ADD COLUMN TimingLeaseId TEXT NULL;
+            """);
+        await timingUpgrade.CommitAsync();
+    }
     var mockColumns = await db.Database.SqlQueryRaw<string>("SELECT name AS Value FROM pragma_table_info('cent_mock_attempts')").ToListAsync();
     if (!mockColumns.Contains("PausedAt")) {
         await using var timingUpgrade = await db.Database.BeginTransactionAsync();

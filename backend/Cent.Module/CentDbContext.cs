@@ -165,6 +165,7 @@ public class CentDbContext(DbContextOptions<CentDbContext> options) : DbContext(
             e.Property(x => x.Topic).HasMaxLength(500); e.Property(x => x.Difficulty).HasMaxLength(16);
             e.Property(x => x.Kind).HasMaxLength(16); e.Property(x => x.Text).HasMaxLength(8000);
             e.Property(x => x.OptionsJson).HasMaxLength(8000); e.Property(x => x.Explanation).HasMaxLength(8000);
+            e.Property(x => x.ImageFile).IsUnicode(false);
             e.HasIndex(x => new { x.Active, x.Kind });
         });
         b.Entity<CentAttempt>(e => {

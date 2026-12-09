@@ -30,7 +30,7 @@ public static class CentExamReleaseContent
             var options = choices.Select((text, index) => new ExamOption(((char)('a' + index)).ToString(), text)).ToArray();
             return new ExamQuestion(question.Id, link.RevisionId, question.Subject, question.TopicId ?? Guid.Empty,
                 question.Difficulty, question.Text, options, options[question.CorrectAnswer].Id, question.Explanation,
-                link.GroupRevisionId, link.PassageRevisionId, question.FigureSvg);
+                link.GroupRevisionId, link.PassageRevisionId, question.FigureSvg, question.ImageFile);
         }).ToArray();
         return new(release.ExamVersionId, release.SyllabusRevisionId, questions, selection.Passages, selection.Groups, selection.Eligibility);
     }

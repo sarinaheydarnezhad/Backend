@@ -5,7 +5,8 @@ public sealed record ExamPassage(string PassageRevisionId, string Text, string? 
 public sealed record ExamGroup(string GroupRevisionId, string SubjectId, string PassageRevisionId, string[] QuestionRevisionIds);
 public sealed record ExamQuestion(Guid QuestionId, string QuestionRevisionId, string SubjectId, Guid TopicId,
     string Difficulty, string Stem, ExamOption[] Options, string CorrectOptionId, string Explanation,
-    string? GroupRevisionId = null, string? PassageRevisionId = null, string? Media = null);
+    string? GroupRevisionId = null, string? PassageRevisionId = null, string? Media = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? ImageFile = null);
 public sealed record ExamEligibility(string QuestionRevisionId, string SectionKey, string Status);
 public sealed record ExamContentManifest(string ExamVersionId, string? SyllabusRevisionId,
     ExamQuestion[] Questions, ExamPassage[] Passages, ExamGroup[] Groups, ExamEligibility[] Eligibility);

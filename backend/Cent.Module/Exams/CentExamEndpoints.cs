@@ -79,9 +79,10 @@ public static class CentExamEndpoints
         attempts.MapGet("/resume", async (ClaimsPrincipal p, CentExamService s, CancellationToken ct) =>
             Results.Ok(new { attemptId = await s.Resume(p.UserId(), ct) }));
         attempts.MapGet("/{id:guid}", async (Guid id, ClaimsPrincipal p, CentExamService s, CancellationToken ct) => Results.Ok(await s.Read(p.UserId(), id, false, ct)));
-        attempts.MapGet("/{id:guid}/active-section", async (Guid id, ClaimsPrincipal p, CentExamService s, CancellationToken ct) => Results.Ok(await s.Read(p.UserId(), id, true, ct)));
+        attempts.MapGet("/{id:guid}/active-section", async (Guid id, ClaimsPrincipal p, CentExamService s, CancellationToken ct) =>
+            Results.Ok(await s.Read(p.UserId(), id, true, ct))).ProtectQuestions();
         attempts.MapPost("/{id:guid}/presence", async (Guid id, ExamPresence input, ClaimsPrincipal p, CentExamService s, CancellationToken ct) =>
-            Results.Ok(await s.Presence(p.UserId(), id, input, ct)));
+            Results.Ok(await s.Presence(p.UserId(), id, input, ct))).ProtectQuestions(heartbeatOnly: true);
         // JsonElement preserves missing vs explicit null selectedOptionId. Binding a
         // nullable string alone would silently interpret a missing field as a clear.
         attempts.MapPut("/{id:guid}/answers", async (Guid id, JsonElement input, ClaimsPrincipal p, CentExamService s, CancellationToken ct,
@@ -97,7 +98,8 @@ public static class CentExamEndpoints
         attempts.MapPost("/{id:guid}/complete", async (Guid id, ExamCommand input, ClaimsPrincipal p, CentExamService s, CancellationToken ct,
             [FromHeader(Name = "X-Cent-Exam-Presence")] Guid? presenceId) => Results.Ok(await s.Command(p.UserId(), id, "complete", input, ct, presenceId)));
         attempts.MapGet("/{id:guid}/result", async (Guid id, ClaimsPrincipal p, CentExamService s, CancellationToken ct) => Results.Ok(await s.Result(p.UserId(), id, ct)));
-        attempts.MapGet("/{id:guid}/review", async (Guid id, ClaimsPrincipal p, CentExamService s, CancellationToken ct) => Results.Ok(await s.Review(p.UserId(), id, ct)));
+        attempts.MapGet("/{id:guid}/review", async (Guid id, ClaimsPrincipal p, CentExamService s, CancellationToken ct) =>
+            Results.Ok(await s.Review(p.UserId(), id, ct))).ProtectQuestions();
         attempts.MapGet("/", async (Guid? cursor, int? limit, ClaimsPrincipal p, CentExamService s, CancellationToken ct) => Results.Ok(await s.History(p.UserId(), cursor, limit ?? 20, ct)));
 
         var admin = cent.MapGroup("/admin/exam-versions").RequireAuthorization("CentAdmin:exams");

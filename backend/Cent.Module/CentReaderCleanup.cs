@@ -50,7 +50,7 @@ public sealed class CentReaderCleanupWorker(IServiceScopeFactory scopes, IConfig
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        if (!config.GetValue<bool>("Cent:Reader:Enabled") || string.Equals(config["Cent:Reader:Protection:CleanupEnabled"], "false", StringComparison.OrdinalIgnoreCase)) return;
+        if (string.Equals(config["Cent:Reader:Protection:CleanupEnabled"], "false", StringComparison.OrdinalIgnoreCase)) return;
         using var timer = new PeriodicTimer(TimeSpan.FromMinutes(15));
         try {
             while (await timer.WaitForNextTickAsync(stoppingToken)) {

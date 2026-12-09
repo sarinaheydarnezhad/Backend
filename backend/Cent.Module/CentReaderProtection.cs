@@ -27,11 +27,11 @@ public sealed class CentReaderProtection(CentDbContext db, IConfiguration config
     }
     public int Setting(string key, int fallback) => int.TryParse(config["Cent:Reader:Protection:" + key], out var n) ? Math.Clamp(n, 1, 100000) : fallback;
 
-    public async Task<IAsyncDisposable> Enter(Guid account, string ip, Guid content, bool asset, CancellationToken ct, bool original = false)
+    public async Task<IAsyncDisposable> Enter(Guid account, string ip, Guid content, bool asset, CancellationToken ct, bool original = false, bool questions = false)
     {
         var now = clock.GetUtcNow();
-        var group = original ? "original" : asset ? "asset" : "body";
-        var prefix = original ? "Original" : asset ? "Asset" : "";
+        var group = questions ? "question" : original ? "original" : asset ? "asset" : "body";
+        var prefix = questions ? "Question" : original ? "Original" : asset ? "Asset" : "";
         var keys = new[] { $"{group}:account:{CentModule.Hash(account.ToString())}", $"{group}:ip:{CentModule.Hash(ip)}" };
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         await Lock(keys, ct);

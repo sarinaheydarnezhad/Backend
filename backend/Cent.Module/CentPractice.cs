@@ -8,13 +8,13 @@ using Cent.Module.Curriculum;
 
 namespace Cent.Module;
 
-public sealed record QuestionInput(string Subject, string? Topic, string Difficulty, string Text, string[] Options, int CorrectAnswer, string Explanation, string Kind, bool Active, Guid? TopicId = null);
-public sealed record QuestionSnapshot(Guid Id, string Subject, string Topic, string Difficulty, string Text, string[] Options, int CorrectAnswer, string Explanation, Guid? TopicId = null, Guid? SourceSectionId = null, string? FigureSvg = null, string? PassageId = null, string? ContentReleaseId = null, string? PassageText = null);
+public sealed record QuestionInput(string Subject, string? Topic, string Difficulty, string Text, string[] Options, int CorrectAnswer, string Explanation, string Kind, bool Active, Guid? TopicId = null, QuestionImageInput? Image = null);
+public sealed record QuestionSnapshot(Guid Id, string Subject, string Topic, string Difficulty, string Text, string[] Options, int CorrectAnswer, string Explanation, Guid? TopicId = null, Guid? SourceSectionId = null, string? FigureSvg = null, string? PassageId = null, string? ContentReleaseId = null, string? PassageText = null, string? ImageFile = null);
 public sealed class CentPractice(CentDbContext db, CentAccess access)
 {
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     public async Task<object> Start(Guid userId, string kind, Guid requestId, CancellationToken ct, string? course = null,
-        Guid? topicId = null, string? contentContract = null, Guid[]? topicIds = null, string[]? courses = null, string? versionId = null, Guid? chapterId = null)
+        Guid? topicId = null, string? contentContract = null, Guid[]? topicIds = null, string[]? courses = null, string? versionId = null, Guid? chapterId = null, bool pauseWhenAway = false)
     {
         CentModule.Check(contentContract is null || (contentContract == "passage-v1" && kind == "practice"), "قرارداد محتوای تمرین معتبر نیست.");
         var versioned = contentContract == "passage-v1";
@@ -30,7 +30,7 @@ public sealed class CentPractice(CentDbContext db, CentAccess access)
             CentModule.Check(training is {} id && await access.CanRead(userId, id, ct), "برای تمرین این درس دسترسی فعال لازم است.", 403, "access_required");
         }
         if (kind == "diagnostic")
-            return await AttemptState(await CentPlacement.Start(db, access, userId, requestId, versionId, selectedCourses, ct), false, ct);
+            return await AttemptState(await CentPlacement.Start(db, access, userId, requestId, versionId, selectedCourses, ct, pauseWhenAway), false, ct);
 
         CentModule.Check(topicIds is not { Length: > 0 }, "برای تمرین یک مبحث انتخاب کنید.");
         if (topicId is not null)
@@ -53,6 +53,7 @@ public sealed class CentPractice(CentDbContext db, CentAccess access)
                 (course == null || q.Subject == course) && (topicId == null || q.TopicId == topicId) &&
                 (chapterId == null || db.Topics.Any(t => t.Id == q.TopicId && t.ChapterId == chapterId && t.CourseCode == course)) &&
                 db.Courses.Any(c => c.Code == q.Subject && c.Active)).ToListAsync(ct);
+            var images = candidates.Where(q => q.ImageFile is not null).ToDictionary(q => q.Id, q => q.ImageFile);
             CurriculumRelease? release = null;
             if (versioned) {
                 var package = CentCurriculumImporter.Bundled();
@@ -104,6 +105,7 @@ public sealed class CentPractice(CentDbContext db, CentAccess access)
             CentModule.Check(questions.Count > 0, "سؤالات این آزمون هنوز منتشر نشده‌اند.", 409, "exam_not_ready");
             attempt = new CentAttempt { UserId = userId, Kind = kind, RequestId = requestId,
                 CourseCodesJson = courseCodes, AssessmentMode = assessmentMode };
+            if (pauseWhenAway) CentAttemptTiming.StartPaused(attempt);
             db.Attempts.Add(attempt);
             if (versioned) db.PracticeContent.Add(new CentPracticeContent { AttemptId = attempt.Id, ReleaseId = release!.Id,
                 PassagesJson = JsonSerializer.Serialize(selection.Passages, Json) });
@@ -111,7 +113,7 @@ public sealed class CentPractice(CentDbContext db, CentAccess access)
                 var q = questions[i];
                 var snapshot = new QuestionSnapshot(q.Id, q.Subject, q.Topic, q.Difficulty, q.Text,
                     JsonSerializer.Deserialize<string[]>(q.OptionsJson)!, q.CorrectAnswer, q.Explanation, q.TopicId, q.SourceSectionId, q.FigureSvg,
-                    selection.PassageIds.GetValueOrDefault(q.Id), release?.Id);
+                    selection.PassageIds.GetValueOrDefault(q.Id), release?.Id, ImageFile: images.GetValueOrDefault(q.Id));
                 db.AttemptQuestions.Add(new CentAttemptQuestion { AttemptId = attempt.Id, Position = i, QuestionId = q.Id,
                     SnapshotJson = JsonSerializer.Serialize(snapshot, Json) });
             }
@@ -129,11 +131,41 @@ public sealed class CentPractice(CentDbContext db, CentAccess access)
         if (versioned) CentModule.Check(passageSnapshot is not null, "شناسه درخواست با قرارداد محتوای دیگری استفاده شده است.", 409);
         if (!versioned) CentModule.Check(rows.All(r => JsonSerializer.Deserialize<QuestionSnapshot>(r.SnapshotJson, Json)!.ContentReleaseId is null),
             "شناسه درخواست با قرارداد محتوای دیگری استفاده شده است.", 409);
-        return new { attempt.Id, attempt.Kind, attempt.CreatedAt, expiresAt = attempt.CreatedAt.AddMinutes(attempt.DurationMinutes),
+        return new { attempt.Id, attempt.Kind, attempt.CreatedAt, expiresAt = CentAttemptTiming.Deadline(attempt),
             contentContract = passageSnapshot is null ? null : "passage-v1",
             passages = passageSnapshot is null ? Array.Empty<PracticePassage>() : JsonSerializer.Deserialize<PracticePassage[]>(passageSnapshot.PassagesJson, Json),
             questions = rows.Select(r => { var q = JsonSerializer.Deserialize<QuestionSnapshot>(r.SnapshotJson, Json)!;
-                return new { q.Id, q.Subject, q.Topic, q.Difficulty, q.Text, q.Options, q.TopicId, q.SourceSectionId, q.FigureSvg, q.PassageId }; }) };
+                return new { q.Id, q.Subject, q.Topic, q.Difficulty, q.Text, q.Options, q.TopicId, q.SourceSectionId, q.FigureSvg, q.PassageId, q.ImageFile }; }) };
+    }
+
+    public async Task<object> Resume(Guid userId, Guid id, CancellationToken ct)
+    {
+        var attempt = await db.Attempts.AsNoTracking().SingleOrDefaultAsync(a => a.Id == id && a.UserId == userId &&
+            a.Kind != "mock" && a.SubmittedAt == null, ct);
+        CentModule.Check(attempt is not null && !CentAttemptTiming.IsExpired(attempt, DateTimeOffset.UtcNow),
+            "آزمون فعال پیدا نشد.", 404, "attempt_not_found");
+        if (attempt!.Kind == "simulator")
+            CentModule.Check(await access.HasSubscription(userId, ct), "اشتراک فعال لازم است.", 403);
+        if (attempt.AssessmentMode.StartsWith("v4:", StringComparison.Ordinal)) {
+            var snapshots = await db.AttemptQuestions.AsNoTracking().Where(q => q.AttemptId == id)
+                .OrderBy(q => q.Position).Select(q => q.SnapshotJson).ToArrayAsync(ct);
+            return CentReviewedAssessments.Payload(attempt, snapshots.Select(s => JsonSerializer.Deserialize<QuestionSnapshot>(s, Json)!).ToArray());
+        }
+        return await AttemptState(attempt, await db.PracticeContent.AnyAsync(p => p.AttemptId == id, ct), ct);
+    }
+
+    public async Task<object> Presence(Guid userId, Guid id, Guid presenceId, string action, CancellationToken ct)
+    {
+        CentModule.Check(presenceId != Guid.Empty && action is "resume" or "heartbeat" or "pause", "وضعیت حضور آزمون معتبر نیست.");
+        await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct);
+        var attempt = await db.Attempts.SingleOrDefaultAsync(a => a.Id == id && a.UserId == userId &&
+            a.Kind != "mock" && a.SubmittedAt == null, ct);
+        CentModule.Check(attempt is not null, "آزمون فعال پیدا نشد.", 404, "attempt_not_found");
+        var now = DateTimeOffset.UtcNow;
+        CentAttemptTiming.Change(attempt!, presenceId, action, now);
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+        return CentAttemptTiming.Observe(attempt!, now);
     }
 
     public async Task<object> Submit(Guid userId, Guid id, Dictionary<Guid, int?> answers, CancellationToken ct)
@@ -141,7 +173,10 @@ public sealed class CentPractice(CentDbContext db, CentAccess access)
         var attempt = await db.Attempts.SingleOrDefaultAsync(a => a.Id == id && a.UserId == userId && a.Kind != "mock", ct);
         CentModule.Check(attempt is not null, "آزمون پیدا نشد.", 404);
         if (attempt!.SubmittedAt is not null) return await Result(userId, id, ct);
-        CentModule.Check(DateTimeOffset.UtcNow <= attempt.CreatedAt.AddMinutes(attempt.DurationMinutes), "زمان این تلاش تمام شده؛ آزمون تازه‌ای شروع کنید.", 409);
+        var now = DateTimeOffset.UtcNow;
+        CentModule.Check(!CentAttemptTiming.IsExpired(attempt, now), "زمان این تلاش تمام شده؛ آزمون تازه‌ای شروع کنید.", 409);
+        CentModule.Check(attempt.TimedDeadline is null || attempt.TimingLeaseId is not null && attempt.TimingLeaseUntil > now,
+            "برای ثبت پاسخ‌ها ابتدا آزمون را ادامه دهید.", 409, "exam_presence_changed");
         if (attempt.Kind == "simulator") CentModule.Check(await access.HasSubscription(userId, ct), "اشتراک فعال لازم است.", 403);
         var rows = await db.AttemptQuestions.Where(q => q.AttemptId == id).OrderBy(q => q.Position).ToListAsync(ct);
         var questions = rows.Select(r => JsonSerializer.Deserialize<QuestionSnapshot>(r.SnapshotJson, Json)!).ToArray();
@@ -178,7 +213,7 @@ public sealed class CentPractice(CentDbContext db, CentAccess access)
                 correct = 1m, incorrect = -.25m, unanswered = 0m, official = false,
                 points = questions.Sum(q => rows.Single(r => r.QuestionId == q.Id).Answer is not {} answer ? 0m : answer == q.CorrectAnswer ? 1m : -.25m)
             } : null,
-            review = questions.Select(q => new { q.Id, q.CorrectAnswer, q.Explanation, q.Topic, q.Text, q.Options, q.PassageId, q.FigureSvg }) };
+            review = questions.Select(q => new { q.Id, q.CorrectAnswer, q.Explanation, q.Topic, q.Text, q.Options, q.PassageId, q.FigureSvg, q.ImageFile }) };
     }
 
     public sealed record Breakdown(int Total, int Correct, int Incorrect, int Unanswered, int Percentage);
@@ -215,7 +250,7 @@ public static class CentPracticeEndpoints
         Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
     public sealed record StartInput(string Kind, Guid RequestId, string? Course = null, Guid? TopicId = null,
-        string? ContentContract = null, Guid[]? TopicIds = null, string[]? Courses = null, string? VersionId = null, Guid? ChapterId = null);
+        string? ContentContract = null, Guid[]? TopicIds = null, string[]? Courses = null, string? VersionId = null, Guid? ChapterId = null, bool PauseWhenAway = false);
     public sealed record SubmitInput(Dictionary<Guid, int?> Answers);
     public static void MapCentPractice(this RouteGroupBuilder group)
     {
@@ -225,16 +260,27 @@ public static class CentPracticeEndpoints
         var attempts = group.MapGroup("/attempts").RequireAuthorization("CentUser");
         attempts.MapPost("/", async (StartInput input, ClaimsPrincipal p, CentPractice service, CancellationToken ct) =>
             Results.Ok(await service.Start(p.UserId(), input.Kind, input.RequestId, ct, input.Course, input.TopicId,
-                input.ContentContract, input.TopicIds, input.Courses, input.VersionId, input.ChapterId)));
+                input.ContentContract, input.TopicIds, input.Courses, input.VersionId, input.ChapterId, input.PauseWhenAway))).ProtectQuestions();
+        attempts.MapGet("/{id:guid}/resume", async (Guid id, ClaimsPrincipal p, CentPractice service, CancellationToken ct) =>
+            Results.Ok(await service.Resume(p.UserId(), id, ct))).ProtectQuestions();
+        attempts.MapPost("/{id:guid}/presence", async (Guid id, Exams.ExamPresence input, ClaimsPrincipal p, CentPractice service, CancellationToken ct) =>
+            Results.Ok(await service.Presence(p.UserId(), id, input.PresenceId, input.Action, ct)));
         attempts.MapPost("/{id:guid}/submit", async (Guid id, SubmitInput input, ClaimsPrincipal p, CentPractice service, CancellationToken ct) => {
             CentModule.Check(input.Answers is not null, "پاسخ‌ها لازم است."); return Results.Ok(await service.Submit(p.UserId(), id, input.Answers!, ct));
-        });
-        attempts.MapGet("/{id:guid}", async (Guid id, ClaimsPrincipal p, CentPractice service, CancellationToken ct) => Results.Ok(await service.Result(p.UserId(), id, ct)));
+        }).ProtectQuestions();
+        attempts.MapGet("/{id:guid}", async (Guid id, ClaimsPrincipal p, CentPractice service, CancellationToken ct) =>
+            Results.Ok(await service.Result(p.UserId(), id, ct))).ProtectQuestions();
         attempts.MapGet("/", async (ClaimsPrincipal p, CentDbContext db, CancellationToken ct) => Results.Ok(await db.Attempts.AsNoTracking()
             .Where(a => a.UserId == p.UserId() && a.SubmittedAt != null).OrderByDescending(a => a.CreatedAt)
             .Select(a => new { a.Id, a.Kind, a.CreatedAt, a.ResultJson }).Take(100).ToListAsync(ct)));
         var admin = group.MapGroup("/admin/questions").RequireAuthorization("CentAdmin:exams");
         admin.MapPost("/import", CentQuestionImport.Import);
+        admin.MapPut("/{id:guid}/image", async (Guid id, QuestionImageInput input, ClaimsPrincipal actor, CentDbContext db, CancellationToken ct) => {
+            var row = await CentAdminManagement.Find(db.Questions, id, "سؤال", ct);
+            row.ImageFile = CentQuestionImages.Apply(row.ImageFile, input);
+            await CentAdminManagement.Save(db, actor, "UPDATE_QUESTION_IMAGE", id, ct);
+            return Results.Ok(new { row.Id, row.ImageFile });
+        });
         admin.MapDelete("/{id:guid}", async (Guid id, ClaimsPrincipal p, CentDbContext db, CancellationToken ct) => {
             await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct);
             var row = await CentAdminManagement.Find(db.Questions, id, "سؤال", ct);
@@ -248,7 +294,7 @@ public static class CentPracticeEndpoints
             return Results.NoContent();
         });
         admin.MapGet("/", async (CentDbContext db, CancellationToken ct) => Results.Ok((await db.Questions.AsNoTracking().OrderBy(q => q.Topic).Take(100).ToListAsync(ct))
-            .Select(q => new { q.Id, q.Subject, q.Topic, q.TopicId, q.Difficulty, q.Text, options = JsonSerializer.Deserialize<string[]>(q.OptionsJson), q.CorrectAnswer, q.Explanation, q.Kind, q.Active })));
+            .Select(q => new { q.Id, q.Subject, q.Topic, q.TopicId, q.Difficulty, q.Text, options = JsonSerializer.Deserialize<string[]>(q.OptionsJson), q.CorrectAnswer, q.Explanation, q.Kind, q.Active, q.ImageFile })));
         admin.MapPut("/{id:guid}", async (Guid id, QuestionInput input, ClaimsPrincipal p, CentDbContext db, CancellationToken ct) => {
             CentModule.Check(id != Guid.Empty, "شناسه سؤال معتبر نیست.");
             ValidateQuestion(input);
@@ -270,7 +316,7 @@ public static class CentPracticeEndpoints
             CentModule.Check(input.Options.Length == 5 || !await db.Set<Exams.CentExamReleaseQuestion>()
                 .AnyAsync(q => q.QuestionId == id, ct), "سؤال آزمون رسمی باید دقیقاً پنج گزینه داشته باشد.");
             ApplyQuestion(row, input with { Subject = subject!, Topic = topic });
-            CentAdminEndpoints.Audit(db, p, "SAVE_QUESTION", id); await db.SaveChangesAsync(ct); return Results.Ok(new { row.Id });
+            CentAdminEndpoints.Audit(db, p, "SAVE_QUESTION", id); await db.SaveChangesAsync(ct); return Results.Ok(new { row.Id, row.ImageFile });
         });
     }
 
@@ -293,6 +339,7 @@ public static class CentPracticeEndpoints
 
     internal static void ApplyQuestion(CentQuestion row, QuestionInput input)
     {
+        row.ImageFile = CentQuestionImages.Apply(row.ImageFile, input.Image);
         row.TopicId = input.TopicId;
         row.Subject = input.Subject; row.Topic = input.Topic ?? ""; row.Difficulty = input.Difficulty; row.Kind = input.Kind; row.Text = input.Text;
         row.OptionsJson = JsonSerializer.Serialize(input.Options, QuestionOptionsJson);

@@ -142,14 +142,14 @@ public sealed class CentExamService(ICentExamStore store, ICentMockAdmission adm
                     "Exam configuration changed; reload before starting.", 409, "configuration_changed");
                 var bankRun = CentExamAssembly.Assemble(owner, input.RequestId, d, CentAdminExamDrafts.Manifest(d, draft),
                     CentAdminExamDrafts.BankPolicy, now, bankExam: true);
-                if (input.PauseWhenAway) CentExamEngine.StartPresence(bankRun, now);
+                if (input.PauseWhenAway) CentExamEngine.StartPaused(bankRun, now);
                 return (bankRun, new StartedMockExam(true, State(bankRun, now)));
             }
             var policyId = await admission.AuthorizeStart(owner, d, ct);
             var release = await store.Release(d.ContentReleaseId!, ct);
             var run = CentExamAssembly.Assemble(owner, input.RequestId, d,
                 await CentExamReleaseContent.Resolve(release!, store.BankQuestions, ct), policyId, now);
-            if (input.PauseWhenAway) CentExamEngine.StartPresence(run, now);
+            if (input.PauseWhenAway) CentExamEngine.StartPaused(run, now);
             return (run, new StartedMockExam(true, State(run, now)));
         }, ct);
     }
@@ -206,6 +206,7 @@ public sealed class CentExamService(ICentExamStore store, ICentMockAdmission adm
                         sectionSubjectId = q.Question.SubjectId, q.Question.Stem, q.Question.Options,
                         media = rules.AdmissionPolicyId == CentAdminExamDrafts.BankPolicy ? null : q.Question.Media,
                         figureSvg = rules.AdmissionPolicyId == CentAdminExamDrafts.BankPolicy ? q.Question.Media : null,
+                        q.Question.ImageFile,
                         q.Question.PassageRevisionId, q.Question.GroupRevisionId,
                         selectedOptionId = row.Answer is { } answer ? q.Question.Options[answer].Id : null,
                         q.Question.CorrectOptionId, q.Question.Explanation };
@@ -261,6 +262,7 @@ public sealed class CentExamService(ICentExamStore store, ICentMockAdmission adm
                 x.Q.Question.Stem, x.Q.Question.Options,
                 media = rules.AdmissionPolicyId == CentAdminExamDrafts.BankPolicy ? null : x.Q.Question.Media,
                 figureSvg = rules.AdmissionPolicyId == CentAdminExamDrafts.BankPolicy ? x.Q.Question.Media : null,
+                x.Q.Question.ImageFile,
                 selectedOptionId = x.Row.Answer is { } a ? x.Q.Question.Options[a].Id : null }).ToArray() };
     }
 }

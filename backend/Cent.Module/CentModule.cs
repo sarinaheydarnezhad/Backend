@@ -81,7 +81,7 @@ public static class CentModule
             response.Headers.CacheControl = "private, no-store, max-age=0";
             response.Headers["X-Content-Type-Options"] = "nosniff";
             response.Headers["Referrer-Policy"] = "no-referrer";
-            try { return await next(context); }
+            try { return await CentQuestionDelivery.Invoke(context, next); }
             catch (CentException e) {
                 if (e.RetryAfterSeconds is { } retry) response.Headers.RetryAfter = retry.ToString(System.Globalization.CultureInfo.InvariantCulture);
                 if (context.HttpContext.Request.Path.StartsWithSegments("/api/cent/v1/admin") &&

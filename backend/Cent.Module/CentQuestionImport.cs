@@ -18,7 +18,7 @@ internal static class CentQuestionImport
     private const int MaxRows = 500;
     private static readonly string[] RequiredHeaders =
         ["subject", "difficulty", "kind", "question", "option_1", "option_2", "option_3", "correct_option"];
-    private static readonly string[] OptionalHeaders = ["topic", "topic_id", "option_4", "option_5", "explanation", "active"];
+    private static readonly string[] OptionalHeaders = ["topic", "topic_id", "option_4", "option_5", "explanation", "active", "image"];
 
     internal sealed record Entry(int Row, Guid Id, QuestionInput Input);
     internal sealed record RowError(int Row, string Message);
@@ -50,7 +50,7 @@ internal static class CentQuestionImport
             errors, questions = entries.Select(entry => {
                 var q = rows[entry.Id];
                 return new { q.Id, q.Subject, q.Topic, q.TopicId, q.Difficulty, q.Text, q.OptionsJson, q.CorrectAnswer,
-                    q.Explanation, q.FigureSvg, q.Kind, q.Active, managedByRelease = q.ImportKey is not null };
+                    q.Explanation, q.FigureSvg, q.ImageFile, q.Kind, q.Active, managedByRelease = q.ImportKey is not null };
             }) });
     }
 
@@ -149,6 +149,12 @@ internal static class CentQuestionImport
         }
         CentModule.Check(RequiredHeaders.All(key => columns.ContainsKey(key) || defaults is not null && key is ("subject" or "kind")),
             "یک یا چند ستون ضروری فایل نمونه وجود ندارد.");
+        var images = new Dictionary<int, string>();
+        if (columns.TryGetValue("image", out var imageColumn)) {
+            using var imageArchive = new ZipArchive(new MemoryStream(bytes, writable: false), ZipArchiveMode.Read);
+            images = CentQuestionWorkbookImages.Read(imageArchive, imageColumn, errors);
+        }
+        if (errors.Count != 0) return [];
         var entries = new List<Entry>();
         var rowNumber = 1;
         while (reader.Read()) {
@@ -156,12 +162,14 @@ internal static class CentQuestionImport
             rowNumber++;
             CentModule.Check(rowNumber <= 10001, "سؤال‌ها را در ۱۰٬۰۰۰ سطر اول برگه وارد کنید.");
             var cells = Enumerable.Range(0, reader.FieldCount).Select(index => CellText(reader.GetValue(index))).ToArray();
-            if (cells.All(value => value.Length == 0)) continue;
+            if (cells.All(value => value.Length == 0) && !images.ContainsKey(rowNumber)) continue;
             CentModule.Check(entries.Count + errors.Count < MaxRows, "هر فایل حداکثر ۵۰۰ سؤال می‌تواند داشته باشد.");
             string Read(string key) => columns.TryGetValue(key, out var index) ? cells[index] : "";
             try {
                 CentModule.Check(cells.Select((value, index) => (value, index)).All(cell => cell.value.Length == 0 || columns.ContainsValue(cell.index)),
                     "برای یکی از ستون‌های حاوی داده عنوان وارد نشده است.");
+                CentModule.Check(Read("image").Length == 0, "در ستون image تصویر را با گزینه Place over Cells درج کنید.");
+                var image = images.Remove(rowNumber, out var dataUrl) ? new QuestionImageInput(dataUrl) : null;
                 var options = Enumerable.Range(1, 5).Select(i => Read($"option_{i}")).ToArray();
                 var last = Array.FindLastIndex(options, value => value.Length != 0);
                 var answerIndex = "12345".IndexOf(NormalizeNumber(Read("correct_option")), StringComparison.Ordinal);
@@ -180,11 +188,13 @@ internal static class CentQuestionImport
                 }
                 var input = new QuestionInput(subject.Length == 0 ? defaults?.Subject ?? "" : subject, topicName, Read("difficulty").ToLowerInvariant(),
                     Read("question"), options[..(last + 1)], answerIndex, Read("explanation"),
-                    kind.Length == 0 ? defaults?.Kind ?? "" : kind, active is "1" or "true", topicId);
+                    kind.Length == 0 ? defaults?.Kind ?? "" : kind, active is "1" or "true", topicId, image);
                 CentPracticeEndpoints.ValidateQuestion(input);
                 entries.Add(new(rowNumber, Curriculum.CurriculumIdentity.Id($"{digest}:{rowNumber}"), input));
             } catch (CentException ex) { errors.Add(new(rowNumber, ex.Message)); }
         }
+        foreach (var row in images.Keys)
+            errors.Add(new(row, "برای این تصویر سطر سؤال پیدا نشد."));
         return entries;
     }
 

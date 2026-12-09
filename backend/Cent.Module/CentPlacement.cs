@@ -32,7 +32,7 @@ internal static class CentPlacement
     }
 
     internal static async Task<CentAttempt> Start(CentDbContext db, CentAccess access, Guid owner, Guid requestId,
-        string? versionId, string[] courses, CancellationToken ct)
+        string? versionId, string[] courses, CancellationToken ct, bool pauseWhenAway = false)
     {
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         // Use the same user-row lock as payment fulfillment before consuming a paid attempt.
@@ -74,11 +74,12 @@ internal static class CentPlacement
 
         var attempt = new CentAttempt { UserId = owner, Kind = "diagnostic", RequestId = requestId, CreatedAt = now,
             CourseCodesJson = selected, AssessmentMode = Mode(version.Id), DurationMinutes = selectedSections.Sum(s => s.DurationMinutes) };
+        if (pauseWhenAway) CentAttemptTiming.StartPaused(attempt);
         db.Attempts.Add(attempt);
         db.AttemptQuestions.AddRange(questions.Select((q, position) => new CentAttemptQuestion {
             AttemptId = attempt.Id, Position = position, QuestionId = q.Id,
             SnapshotJson = JsonSerializer.Serialize(new QuestionSnapshot(q.Id, q.SubjectId!, q.Topic, q.Difficulty, q.Text,
-                q.Options, q.CorrectAnswer, q.Explanation, q.TopicId, q.SourceSectionId, q.FigureSvg), CentPractice.Json)
+                q.Options, q.CorrectAnswer, q.Explanation, q.TopicId, q.SourceSectionId, q.FigureSvg, ImageFile: q.ImageFile), CentPractice.Json)
         }));
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);

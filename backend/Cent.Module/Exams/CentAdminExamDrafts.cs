@@ -146,18 +146,18 @@ internal static class CentAdminExamDrafts
             (ids, token) => LoadBank(db, ids, token), ct);
 
     private static DraftQuestion FromBank(CentQuestion q) => new(q.Id, q.Id, q.Text, CentExamJson.Read<string[]>(q.OptionsJson),
-        q.CorrectAnswer, q.Explanation, q.FigureSvg, q.Subject, q.TopicId, q.Topic, q.Difficulty, q.SourceSectionId);
+        q.CorrectAnswer, q.Explanation, q.FigureSvg, q.Subject, q.TopicId, q.Topic, q.Difficulty, q.SourceSectionId, q.ImageFile);
 
     internal static (long Price, long? Discount) StorePrice(CentExamVersion version, Draft draft) =>
         version.StorePriceRial is { } price ? (price, version.StoreDiscountPriceRial) : (draft.PriceRial, draft.DiscountPriceRial);
     internal sealed record DraftQuestion(Guid Id, Guid? BankQuestionId, string Text, string[] Options,
         int CorrectAnswer, string Explanation, string? FigureSvg = null, string? SubjectId = null, Guid? TopicId = null,
-        string Topic = "", string Difficulty = "medium", Guid? SourceSectionId = null);
+        string Topic = "", string Difficulty = "medium", Guid? SourceSectionId = null, string? ImageFile = null);
     internal sealed record Selection(string SubjectId, Guid[] QuestionIds);
     internal sealed record Input(Guid RequestId, int? Revision, string Label, string Kind, int TemplateRevision, Selection[] Sections);
     internal sealed record PriceInput(int Revision, long PriceRial, long? DiscountPriceRial, bool SubscriptionOnly);
     internal sealed record QuestionEdit(string Scope, Guid? CopyId, string Text, string[] Options,
-        int CorrectAnswer, string Explanation, string? ExamId, int? Revision);
+        int CorrectAnswer, string Explanation, string? ExamId, int? Revision, QuestionImageInput? Image = null);
 
     internal static void MapDrafts(RouteGroupBuilder admin)
     {
@@ -239,6 +239,7 @@ internal static class CentAdminExamDrafts
         if (exam is not null && (exam.Status is not ("DRAFT" or "PUBLISHED") || !copy && exam.Revision != input.Revision)) throw Conflict();
         var source = await db.Questions.SingleOrDefaultAsync(q => q.Id == id, ct)
             ?? throw new CentException(404, "not_found", "سؤال در بانک پیدا نشد.");
+        var imageFile = CentQuestionImages.Apply(source.ImageFile, input.Image);
         var releaseQuestions = db.Set<CentExamReleaseQuestion>();
         var isOfficialQuestion = await releaseQuestions.AnyAsync(q => q.QuestionId == id, ct);
         if (officialReleaseId is not null && !await releaseQuestions.AnyAsync(q => q.ReleaseId == officialReleaseId &&
@@ -254,7 +255,8 @@ internal static class CentAdminExamDrafts
             if (existing is not null) {
                 CentModule.Check(existing.ImportKey is null && !existing.Active && existing.Subject == source.Subject &&
                     existing.TopicId == source.TopicId && existing.Kind == source.Kind && existing.Text == text &&
-                    existing.OptionsJson == optionsJson && existing.CorrectAnswer == input.CorrectAnswer && existing.Explanation == input.Explanation,
+                    existing.OptionsJson == optionsJson && existing.CorrectAnswer == input.CorrectAnswer && existing.Explanation == input.Explanation &&
+                    (input.Image is null || existing.ImageFile == imageFile),
                     "شناسه نسخه سؤال قبلاً استفاده شده است.", 409);
                 if (officialReleaseId is not null) {
                     if (!await releaseQuestions.AnyAsync(q => q.ReleaseId == officialReleaseId && q.QuestionId == newId, ct)) throw Conflict();
@@ -263,7 +265,7 @@ internal static class CentAdminExamDrafts
                 } else if (exam is not null && exam.Revision != input.Revision &&
                     References(CentExamJson.Read<Draft>(exam.DefinitionJson))?.Contains(newId) != true) throw Conflict();
                 await tx.CommitAsync(ct);
-                return Results.Ok(new { existing.Id, revision = exam?.Revision });
+                return Results.Ok(new { existing.Id, revision = exam?.Revision, existing.ImageFile });
             }
             if (exam is not null && exam.Revision != input.Revision) throw Conflict();
             row = new CentQuestion { Id = newId, Subject = source.Subject, Topic = source.Topic, TopicId = source.TopicId,
@@ -286,6 +288,7 @@ internal static class CentAdminExamDrafts
                 revision++;
             }
         }
+        row.ImageFile = imageFile;
         row.Text = text; row.OptionsJson = optionsJson; row.CorrectAnswer = input.CorrectAnswer; row.Explanation = input.Explanation;
         CentAdminEndpoints.Audit(db, actor, copy ? "COPY_EXAM_QUESTION" : "UPDATE_SHARED_EXAM_QUESTION", row.Id);
         await db.SaveChangesAsync(ct);
@@ -301,7 +304,7 @@ internal static class CentAdminExamDrafts
             revision++;
         }
         await tx.CommitAsync(ct);
-        return Results.Ok(new { row.Id, revision });
+        return Results.Ok(new { row.Id, revision, row.ImageFile });
     }
 
     internal static Guid[]? References(Draft draft) => draft.QuestionIds ??
@@ -502,7 +505,7 @@ internal static class CentAdminExamDrafts
                     options.Select(option => option.Trim()).Distinct(StringComparer.Ordinal).Count() == options.Length,
                     $"متن یا گزینه‌های یکی از سؤال‌های بخش {courseTitles[section.SubjectId]} معتبر نیست.");
                 questions.Add(new(id, id, source.Text, options, source.CorrectAnswer, source.Explanation,
-                    source.FigureSvg, source.Subject, source.TopicId));
+                    source.FigureSvg, source.Subject, source.TopicId, ImageFile: source.ImageFile));
             }
         }
         return new(label, template.Sections.Sum(s => s.DurationMinutes), questions.ToArray(), template);
@@ -652,7 +655,7 @@ internal static class CentAdminExamDrafts
         var questions = draft.Questions!.Select(q => {
             var options = q.Options.Select((text, index) => new ExamOption(index.ToString(System.Globalization.CultureInfo.InvariantCulture), text)).ToArray();
             return new ExamQuestion(q.Id, q.Id.ToString("N"), q.SubjectId!, q.TopicId ?? Guid.Empty,
-                "", q.Text, options, options[q.CorrectAnswer].Id, q.Explanation, Media: q.FigureSvg);
+                "", q.Text, options, options[q.CorrectAnswer].Id, q.Explanation, Media: q.FigureSvg, ImageFile: q.ImageFile);
         }).ToArray();
         return new(definition.ExamVersionId, null, questions, [], [],
             questions.Select(q => new ExamEligibility(q.QuestionRevisionId, q.SubjectId, "eligible")).ToArray());

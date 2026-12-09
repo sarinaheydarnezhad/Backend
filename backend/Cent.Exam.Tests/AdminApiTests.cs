@@ -20,13 +20,81 @@ namespace Cent.Exam.Tests;
 
 public sealed class AdminApiTests
 {
+    private const string SamplePng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC";
+    private const string SampleImage = "data:image/png;base64," + SamplePng;
+    private const string ReplacementImage = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC";
+
+    [Fact]
+    public async Task Practice_timer_keeps_remaining_time_after_leaving_and_resuming()
+    {
+        await using var f = await Host.Create(examsEnabled: true);
+        var attempt = new CentAttempt { UserId = f.Accounts["STUDENT"].Id, RequestId = Guid.NewGuid(), Kind = "practice" };
+        await f.WithDb(async db => { db.Attempts.Add(attempt); await db.SaveChangesAsync(); });
+        var id = Guid.NewGuid();
+        var path = $"/api/cent/v1/attempts/{attempt.Id}/presence";
+        f.As("ExamManager");
+        Assert.Equal(HttpStatusCode.NotFound, (await f.Client.PostAsJsonAsync(path, new { presenceId = id, action = "resume" })).StatusCode);
+        f.As("STUDENT");
+        async Task<JsonElement> Presence(Guid lease, string action) =>
+            await Json(await f.Client.PostAsJsonAsync(path, new { presenceId = lease, action }));
+        Assert.True((await Presence(id, "resume")).GetProperty("running").GetBoolean());
+        var paused = await Presence(id, "pause");
+        Assert.False(paused.GetProperty("running").GetBoolean());
+        var remaining = paused.GetProperty("remainingMilliseconds").GetDouble();
+        // Move both persisted times back equally to model a pause that lasts a day.
+        await f.WithDb(async db => {
+            var stored = (await db.Attempts.FindAsync(attempt.Id))!;
+            stored.TimingLeaseUntil = stored.TimingLeaseUntil!.Value.AddDays(-1);
+            stored.TimedDeadline = stored.TimedDeadline!.Value.AddDays(-1);
+            await db.SaveChangesAsync();
+        });
+        var next = Guid.NewGuid();
+        var resumed = await Presence(next, "resume");
+        Assert.True(resumed.GetProperty("running").GetBoolean());
+        Assert.Equal(remaining, resumed.GetProperty("remainingMilliseconds").GetDouble(), precision: 3);
+        Assert.True((await Presence(id, "pause")).GetProperty("running").GetBoolean());
+        Assert.True((await Presence(next, "heartbeat")).GetProperty("running").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Student_question_delivery_is_owner_scoped_uncacheable_and_throttled()
+    {
+        await using var f = await Host.Create(examsEnabled: true);
+        f.Configuration["Cent:Reader:Protection:QuestionAccountPerMinute"] = "2";
+        var attempt = new CentAttempt { UserId = f.Accounts["STUDENT"].Id, RequestId = Guid.NewGuid(), Kind = "practice" };
+        var question = new CentQuestion { Subject = "math", Text = "Private practice question", OptionsJson = """["A","B","C"]""" };
+        await f.WithDb(async db => {
+            db.AddRange(question, attempt, new CentAttemptQuestion {
+                AttemptId = attempt.Id, QuestionId = question.Id,
+                SnapshotJson = JsonSerializer.Serialize(new QuestionSnapshot(question.Id, "math", "Arithmetic", "easy",
+                    question.Text, ["A", "B", "C"], 1, "Private key"), new JsonSerializerOptions(JsonSerializerDefaults.Web))
+            });
+            await db.SaveChangesAsync();
+        });
+        var path = $"/api/cent/v1/attempts/{attempt.Id}/resume";
+        f.As("ExamManager");
+        Assert.Equal(HttpStatusCode.NotFound, (await f.Client.GetAsync(path)).StatusCode);
+        f.As("STUDENT");
+        for (var i = 0; i < 2; i++) {
+            var response = await f.Client.GetAsync(path);
+            Assert.True(response.Headers.CacheControl?.NoStore);
+            var content = await Json(response);
+            Assert.Equal(question.Text, content.GetProperty("questions")[0].GetProperty("text").GetString());
+            Assert.False(content.GetProperty("questions")[0].TryGetProperty("correctAnswer", out _));
+        }
+        var denied = await f.Client.GetAsync(path);
+        Assert.Equal(HttpStatusCode.TooManyRequests, denied.StatusCode);
+        Assert.NotNull(denied.Headers.RetryAfter);
+        Assert.DoesNotContain(question.Text, await denied.Content.ReadAsStringAsync());
+    }
+
     [Fact]
     public async Task Admin_must_archive_the_active_diagnostic_before_adding_or_publishing_another()
     {
         await using var f = await Host.Create(examsEnabled: true);
         const string admin = "/api/cent/v1/admin";
         const string drafts = admin + "/assessment-drafts";
-        var question = new CentQuestion { Subject = "math", Kind = "diagnostic", Text = "Sample", OptionsJson = """["A","B","C"]""" };
+        var question = new CentQuestion { Subject = "math", Kind = "diagnostic", Text = "Sample", OptionsJson = """["A","B","C"]""", ImageFile = SampleImage };
         await f.WithDb(async db => {
             db.AddRange(new CentCourse { Code = "math", Title = "Math" }, question);
             await db.SaveChangesAsync();
@@ -60,6 +128,7 @@ public sealed class AdminApiTests
         }));
         var assigned = Assert.Single(started.GetProperty("questions").EnumerateArray());
         Assert.Equal(question.Id, assigned.GetProperty("id").GetGuid());
+        Assert.Equal(SampleImage, assigned.GetProperty("imageFile").GetString());
         Assert.False(assigned.TryGetProperty("correctAnswer", out _));
         f.As("ExamManager");
         var planned = input with { requestId = Guid.NewGuid(), label = "Placement three" };
@@ -122,6 +191,95 @@ public sealed class AdminApiTests
         Assert.Equal(topic, question.GetProperty("topicId").GetGuid());
         Assert.Equal("Exact fixture topic", question.GetProperty("topic").GetString());
         Assert.Equal(1, (await Upload(row)).GetProperty("alreadyImported").GetInt32());
+    }
+
+    [Fact]
+    public async Task Question_images_import_edit_and_remove()
+    {
+        await using var f = await Host.Create(examsEnabled: true);
+        const string prefix = "/api/cent/v1/admin/questions";
+        const string subject = "question-images";
+        await f.WithDb(async db => {
+            db.Courses.Add(new CentCourse { Code = subject, Title = "Question image course" });
+            await db.SaveChangesAsync();
+        });
+        string[] columns = ["subject", "difficulty", "kind", "question", "option_1", "option_2", "option_3", "correct_option", "active", "image"];
+        string[] row = [subject, "easy", "simulator", "Sample", "One", "Two", "Three", "1", "TRUE", ""];
+        async Task<JsonElement> Upload(byte[] data) {
+            using var form = new MultipartFormDataContent();
+            form.Add(new ByteArrayContent(data), "file", "questions.xlsx");
+            return await Json(await f.Client.PostAsync(prefix + "/import", form));
+        }
+        f.As("ExamManager");
+        var misplaced = await Upload(AttachWorkbookImage(QuestionWorkbook(columns, row), column: 8));
+        Assert.Equal(0, misplaced.GetProperty("inserted").GetInt32());
+        Assert.Equal(2, misplaced.GetProperty("errors")[0].GetProperty("row").GetInt32());
+
+        var workbook = AttachWorkbookImage(QuestionWorkbook(columns, row, [..row.Take(3), "Plain question", ..row.Skip(4)]), column: 9);
+        var uploaded = await Upload(workbook);
+        Assert.Equal(2, uploaded.GetProperty("inserted").GetInt32());
+        var questions = uploaded.GetProperty("questions");
+        Assert.Equal(SampleImage, questions[0].GetProperty("imageFile").GetString());
+        Assert.Equal(JsonValueKind.Null, questions[1].GetProperty("imageFile").ValueKind);
+        var id = questions[0].GetProperty("id").GetGuid();
+        Assert.Equal(2, (await Upload(workbook)).GetProperty("alreadyImported").GetInt32());
+
+        var question = new QuestionInput(subject, "", "easy", "Sample", ["One", "Two", "Three"], 0, "", "simulator", true);
+        var path = $"{prefix}/{id}";
+        var invalid = question with { Image = new("data:image/png;base64,AAAA") };
+        Assert.Equal(HttpStatusCode.BadRequest, (await f.Client.PutAsJsonAsync(path, invalid)).StatusCode);
+        Assert.Equal(SampleImage, (await Json(await f.Client.PutAsJsonAsync(path, question))).GetProperty("imageFile").GetString());
+
+        f.As("STUDENT");
+        Assert.Equal(HttpStatusCode.Forbidden, (await f.Client.PutAsJsonAsync(path + "/image", new QuestionImageInput(null))).StatusCode);
+        f.As("ExamManager");
+        Assert.Equal(ReplacementImage, (await Json(await f.Client.PutAsJsonAsync(path, question with { Image = new(ReplacementImage) })))
+            .GetProperty("imageFile").GetString());
+        Assert.Equal(JsonValueKind.Null, (await Json(await f.Client.PutAsJsonAsync(path + "/image", new QuestionImageInput(null))))
+            .GetProperty("imageFile").ValueKind);
+        Assert.Equal(JsonValueKind.Null, (await Upload(workbook)).GetProperty("questions")[0].GetProperty("imageFile").ValueKind);
+    }
+
+    private static byte[] AttachWorkbookImage(byte[] workbook, int column)
+    {
+        using var buffer = new MemoryStream();
+        buffer.Write(workbook);
+        using (var zip = new ZipArchive(buffer, ZipArchiveMode.Update, leaveOpen: true)) {
+            const string sheetName = "xl/worksheets/sheet1.xml";
+            var entry = zip.GetEntry(sheetName)!;
+            XDocument sheet;
+            using (var content = entry.Open()) sheet = XDocument.Load(content);
+            entry.Delete();
+            XNamespace rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+            sheet.Root!.Add(new XElement(sheet.Root.Name.Namespace + "drawing", new XAttribute(rel + "id", "rId1")));
+            void Add(string name, string content) {
+                using var writer = new StreamWriter(zip.CreateEntry(name).Open());
+                writer.Write(content);
+            }
+            Add(sheetName, sheet.ToString(SaveOptions.DisableFormatting));
+            Add("xl/worksheets/_rels/sheet1.xml.rels", """
+                <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/>
+                </Relationships>
+                """);
+            Add("xl/drawings/drawing1.xml", $$"""
+                <xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"
+                          xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+                          xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+                  <xdr:oneCellAnchor><xdr:from><xdr:col>{{column}}</xdr:col><xdr:row>1</xdr:row></xdr:from>
+                    <xdr:pic><xdr:blipFill><a:blip r:embed="rId1"/></xdr:blipFill></xdr:pic>
+                  </xdr:oneCellAnchor>
+                </xdr:wsDr>
+                """);
+            Add("xl/drawings/_rels/drawing1.xml.rels", """
+                <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="/xl/media/image1.png"/>
+                </Relationships>
+                """);
+            using var image = zip.CreateEntry("xl/media/image1.png").Open();
+            image.Write(Convert.FromBase64String(SamplePng));
+        }
+        return buffer.ToArray();
     }
 
     [Fact]
@@ -208,10 +366,10 @@ public sealed class AdminApiTests
                 new { subjectId = math, questionIds = new[] { existing.Id } },
                 new { subjectId = logic, questionIds = Array.Empty<Guid>() }
             } };
-        string[] columns = ["subject", "topic", "difficulty", "kind", "question", "option_1", "option_2", "option_3", "correct_option"];
-        string[] mathRow = ["", "", "easy", "", "Math question from workbook", "A", "B", "C", "2"];
-        string[] logicRow = ["", "", "medium", "", "Logic question from workbook", "X", "Y", "Z", "3"];
-        var mathFile = QuestionWorkbook(columns, mathRow);
+        string[] columns = ["subject", "topic", "difficulty", "kind", "question", "option_1", "option_2", "option_3", "correct_option", "image"];
+        string[] mathRow = ["", "", "easy", "", "Math question from workbook", "A", "B", "C", "2", ""];
+        string[] logicRow = ["", "", "medium", "", "Logic question from workbook", "X", "Y", "Z", "3", ""];
+        var mathFile = AttachWorkbookImage(QuestionWorkbook(columns, mathRow), column: 9);
         async Task<HttpResponseMessage> Save(string path, byte[] logicFile)
         {
             using var form = new MultipartFormDataContent();
@@ -230,6 +388,7 @@ public sealed class AdminApiTests
         var file = QuestionWorkbook(columns, logicRow);
         var preview = await Json(await Save(excel + "/preview", file));
         Assert.Equal(3, preview.GetProperty("questions").GetArrayLength());
+        Assert.Equal(SampleImage, preview.GetProperty("questions")[1].GetProperty("imageFile").GetString());
         await f.WithDb(async db => {
             Assert.Equal(1, await db.Questions.CountAsync(q => q.Subject == math || q.Subject == logic));
             Assert.False(await db.ExamVersions.AnyAsync(v => v.Id == draftId));
@@ -250,7 +409,9 @@ public sealed class AdminApiTests
             Assert.Equal(preview.GetProperty("questions").EnumerateArray().Select(q => q.GetProperty("id").GetGuid()), ids);
             Assert.Equal(3, await db.Questions.CountAsync(q => q.Subject == math || q.Subject == logic));
             Assert.Equal(ids.Length, await db.Questions.CountAsync(q => ids.Contains(q.Id)));
-            Assert.Equal("", (await db.Questions.SingleAsync(q => q.Id == ids[1])).Topic);
+            var importedMath = await db.Questions.SingleAsync(q => q.Id == ids[1]);
+            Assert.Equal("", importedMath.Topic);
+            Assert.Equal(SampleImage, importedMath.ImageFile);
             Assert.Equal("Deduction", (await db.Questions.SingleAsync(q => q.Id == ids[2])).Topic);
         });
     }
@@ -1000,7 +1161,7 @@ public sealed class AdminApiTests
         var chapter = new CentChapter { Id = Guid.NewGuid(), SourceId = source.Id, CourseCode = course.Code, ImportKey = "statistics:chapter" };
         var topic = new CentTopic { Id = Guid.NewGuid(), ChapterId = chapter.Id, CourseCode = course.Code, ImportKey = "statistics:topic", Title = "Probability" };
         var bank = new CentQuestion { Subject = course.Code, TopicId = topic.Id, Topic = "Previous topic name", Kind = "simulator",
-            Text = "Bank original", OptionsJson = "[\"A\",\"B\",\"C\"]", CorrectAnswer = 1 };
+            Text = "Bank original", OptionsJson = "[\"A\",\"B\",\"C\"]", CorrectAnswer = 1, ImageFile = SampleImage };
         var wrongKind = new CentQuestion { Subject = bank.Subject, TopicId = topic.Id, Topic = topic.Title, Kind = "diagnostic",
             Text = bank.Text, OptionsJson = bank.OptionsJson, CorrectAnswer = bank.CorrectAnswer, Active = true };
         var plan = new CentProduct { Title = "Subscription fixture", Kind = "SUBSCRIPTION", PriceRial = 100_000, DurationDays = 30 };
@@ -1071,12 +1232,13 @@ public sealed class AdminApiTests
             var otherRevision = other.GetProperty("revision").GetInt32();
             var editPath = $"{drafts}/questions/{bank.Id}";
             var shared = new { scope = "shared", copyId = (Guid?)null, text = "Edited bank question", options = new[] { "A", "B", "D" },
-                correctAnswer = 2, explanation = "Shared answer", examId = otherId, revision = otherRevision };
+                correctAnswer = 2, explanation = "Shared answer", examId = otherId, revision = otherRevision,
+                image = new QuestionImageInput(ReplacementImage) };
             var update = await Json(await f.Client.PutAsJsonAsync(editPath, shared));
             Assert.Equal(otherRevision, update.GetProperty("revision").GetInt32());
             var copyId = Guid.NewGuid();
             var copy = shared with { scope = "copy", copyId = copyId,
-                revision = otherRevision, text = "Question for one draft", correctAnswer = 0 };
+                revision = otherRevision, text = "Question for one draft", correctAnswer = 0, image = new QuestionImageInput(null) };
             Assert.Equal(copyId, (await Json(await f.Client.PutAsJsonAsync(editPath, copy))).GetProperty("id").GetGuid());
             Assert.Equal(copyId, (await Json(await f.Client.PutAsJsonAsync(editPath, copy))).GetProperty("id").GetGuid());
             async Task<JsonElement> Selected(string? exam) => (await Json(await f.Client.GetAsync($"{admin}/assessments/{exam}")))
@@ -1087,6 +1249,7 @@ public sealed class AdminApiTests
             var final = await Selected(otherId);
             Assert.Equal(copyId, final.GetProperty("bankQuestionId").GetGuid());
             Assert.Equal(0, final.GetProperty("correctAnswer").GetInt32());
+            Assert.Equal(JsonValueKind.Null, final.GetProperty("imageFile").ValueKind);
             Assert.Equal(bank.Id, (await Selected(linkedId)).GetProperty("bankQuestionId").GetGuid());
             await f.WithDb(async db => {
                 Assert.Equal("Edited bank question", (await db.Questions.FindAsync(bank.Id))!.Text);
@@ -1100,6 +1263,7 @@ public sealed class AdminApiTests
             f.As("STUDENT");
             var oldContent = await Json(await f.Client.GetAsync($"{attempts}/{oldId}/active-section"));
             Assert.Equal("Bank original", oldContent.GetProperty("questions")[0].GetProperty("stem").GetString());
+            Assert.Equal(SampleImage, oldContent.GetProperty("questions")[0].GetProperty("imageFile").GetString());
             (await f.Client.PostAsJsonAsync($"{attempts}/{oldId}/complete", new { commandId = Guid.NewGuid(),
                 sectionId = oldRun.GetProperty("activeSection").GetProperty("sectionId").GetGuid(),
                 expectedRevision = oldRun.GetProperty("revision").GetInt32(), confirmForfeitRemainingTime = true })).EnsureSuccessStatusCode();
@@ -1161,6 +1325,8 @@ public sealed class AdminApiTests
         }
         Assert.Equal(bank.Id, question.GetProperty("questionId").GetGuid());
         if (mode == "free") Assert.Equal("Edited bank question", question.GetProperty("stem").GetString());
+        var expectedImage = mode == "free" ? ReplacementImage : SampleImage;
+        Assert.Equal(expectedImage, question.GetProperty("imageFile").GetString());
         Assert.False(question.TryGetProperty("correctOptionId", out _));
         (await f.Client.PostAsJsonAsync($"{attempts}/{attempt}/complete", new {
             commandId = Guid.NewGuid(), sectionId = section.GetProperty("sectionId").GetGuid(),
