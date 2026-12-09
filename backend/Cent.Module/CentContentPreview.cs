@@ -22,6 +22,10 @@ public static class CentContentPreview
                 .Select(s => new { s.Id, s.Heading, s.SortOrder }).ToArrayAsync(ct),
                 originalFile = original is null ? null : new { original.Name, original.Format, original.Revision } });
         });
+        routes.MapPost("/reader-content", async (Guid id, CentDbContext db, IConfiguration config, HttpContext http, CancellationToken ct) => {
+            var document = await CentAdminManagement.Find(db.Documents, id, "درس", ct);
+            return await CentOriginalLessonFiles.ServeReader(document, db, config, http, ct);
+        }).RequireRateLimiting("cent-pages");
         routes.MapGet("/{sectionId:guid}", async (Guid id, Guid sectionId, ClaimsPrincipal p, CentDbContext db,
             CentReaderProtection protection, HttpContext http, CancellationToken ct) => {
             await using var lease = await protection.Enter(p.UserId(), http.Connection.RemoteIpAddress?.ToString() ?? "unknown", sectionId, false, ct);

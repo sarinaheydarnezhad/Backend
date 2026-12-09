@@ -27,10 +27,11 @@ public sealed class CentReaderProtection(CentDbContext db, IConfiguration config
     }
     public int Setting(string key, int fallback) => int.TryParse(config["Cent:Reader:Protection:" + key], out var n) ? Math.Clamp(n, 1, 100000) : fallback;
 
-    public async Task<IAsyncDisposable> Enter(Guid account, string ip, Guid content, bool asset, CancellationToken ct)
+    public async Task<IAsyncDisposable> Enter(Guid account, string ip, Guid content, bool asset, CancellationToken ct, bool original = false)
     {
         var now = clock.GetUtcNow();
-        var group = asset ? "asset" : "body";
+        var group = original ? "original" : asset ? "asset" : "body";
+        var prefix = original ? "Original" : asset ? "Asset" : "";
         var keys = new[] { $"{group}:account:{CentModule.Hash(account.ToString())}", $"{group}:ip:{CentModule.Hash(ip)}" };
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         await Lock(keys, ct);
@@ -48,16 +49,19 @@ public sealed class CentReaderProtection(CentDbContext db, IConfiguration config
         CentException? rejection = null;
         for (var i = 0; i < states.Count; i++) {
             var state = states[i];
-            var limit = Setting((asset ? "Asset" : "") + (i == 0 ? "AccountPerMinute" : "IpPerMinute"), asset ? i == 0 ? 360 : 2400 : i == 0 ? 60 : 600);
-            var concurrency = Setting(i == 0 ? "AccountConcurrent" : "IpConcurrent", i == 0 ? 8 : 64);
+            var accountBudget = i == 0;
+            var limit = accountBudget ? Setting(prefix + "AccountPerMinute", original ? 18 : asset ? 360 : 60)
+                : Setting(prefix + "IpPerMinute", asset ? 2400 : 600);
+            var concurrency = Setting(accountBudget ? "AccountConcurrent" : "IpConcurrent", accountBudget ? 8 : 64);
             var minute = state.Requests.Where(r => r.At > now.AddMinutes(-1)).ToArray();
             var recent = state.Requests.Where(r => r.At > now.AddSeconds(-10)).ToArray();
             var longRequests = state.Requests.Where(r => r.At > now.AddSeconds(-window)).ToArray();
             var reason = state.BlockedUntil > now ? "cooldown" : state.Leases.Count >= concurrency ? "concurrency" :
-                minute.Length >= limit ? "rate" : !asset && i == 0 && recent.Length >= Setting("BurstPer10Seconds", 12) ? "speed" :
-                !asset && i == 0 && recent.Select(r => r.Content).Append(content).Distinct().Count() > Setting("UniquePer10Seconds", 12) ? "enumeration" :
-                longRequests.Length >= Setting(asset ? i == 0 ? "AssetAccountLongRequests" : "AssetIpLongRequests" : i == 0 ? "AccountLongRequests" : "IpLongRequests", asset ? i == 0 ? 6000 : 40000 : i == 0 ? 600 : 12000) ? "long-rate" :
-                !asset && i == 0 && longRequests.Select(r => r.Content).Append(content).Distinct().Count() > Setting("UniquePerLongWindow", 120) ? "slow-enumeration" : null;
+                minute.Length >= limit ? "rate" : !asset && accountBudget && recent.Length >= Setting(prefix + "BurstPer10Seconds", original ? 6 : 12) ? "speed" :
+                !asset && accountBudget && recent.Select(r => r.Content).Append(content).Distinct().Count() > Setting(prefix + "UniquePer10Seconds", original ? 6 : 12) ? "enumeration" :
+                longRequests.Length >= (accountBudget ? Setting(prefix + "AccountLongRequests", original ? 60 : asset ? 6000 : 600)
+                    : Setting(prefix + "IpLongRequests", asset ? 40000 : 12000)) ? "long-rate" :
+                !asset && accountBudget && longRequests.Select(r => r.Content).Append(content).Distinct().Count() > Setting(prefix + "UniquePerLongWindow", original ? 30 : 120) ? "slow-enumeration" : null;
             if (reason is null) continue;
             if (reason != "cooldown") {
                 state.BlockedUntil = now.AddSeconds(Setting("CooldownSeconds", 10));

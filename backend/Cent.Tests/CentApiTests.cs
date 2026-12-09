@@ -212,7 +212,8 @@ public sealed class CentApiTests
     public async Task Original_upload_round_trips_in_sql_and_replaces_legacy_pages_transactionally(string filename, string source)
     {
         using var factory = new CentFactory(environmentVariables: new Dictionary<string, string?> {
-            ["ASPNETCORE_TEMP"] = Path.Combine(typeof(CentFactory).Assembly.Location, "unwritable")
+            ["ASPNETCORE_TEMP"] = Path.Combine(typeof(CentFactory).Assembly.Location, "unwritable"),
+            ["Cent__Reader__Protection__OriginalAccountPerMinute"] = "2"
         });
         using var admin = await Register(factory, "files-admin@example.invalid");
         using var buyer = await Register(factory, "files-buyer@example.invalid");
@@ -240,7 +241,7 @@ public sealed class CentApiTests
         Assert.Equal(id, (await Json(await Upload(first))).GetProperty("id").GetGuid());
         Assert.Equal(id, (await Json(await Upload(second, id))).GetProperty("id").GetGuid());
         Assert.Equal(second, await admin.GetByteArrayAsync($"/api/cent/v1/admin/resources/{id}/download"));
-        Assert.Equal(HttpStatusCode.Forbidden, (await buyer.GetAsync($"/api/cent/v1/documents/{id}/original")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await buyer.PostAsync($"/api/cent/v1/documents/{id}/reader-content", null)).StatusCode);
         Assert.Equal(HttpStatusCode.NoContent, (await admin.DeleteAsync($"/api/cent/v1/admin/documents/{id}")).StatusCode);
         using (var scope = factory.Services.CreateScope()) {
             var db = scope.ServiceProvider.GetRequiredService<CentDbContext>();
@@ -254,10 +255,29 @@ public sealed class CentApiTests
         Assert.Equal(HttpStatusCode.BadRequest, (await Upload(first, content.DocId, [new { title = "Out of range", startPage = 2 }])).StatusCode);
         Assert.Equal("RIFF0000WEBPtest"u8.ToArray(), await buyer.GetByteArrayAsync(legacyPage));
         Assert.Equal(content.DocId, (await Json(await Upload(first, content.DocId))).GetProperty("id").GetGuid());
-        var original = await buyer.GetAsync($"/api/cent/v1/documents/{content.DocId}/original");
-        Assert.Equal(HttpStatusCode.OK, original.StatusCode);
+        var reader = $"/api/cent/v1/documents/{content.DocId}/reader-content";
+        using var guest = factory.CreateClient();
+        Assert.Equal(HttpStatusCode.Unauthorized, (await guest.PostAsync(reader, null)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await buyer.GetAsync($"/api/cent/v1/documents/{content.DocId}/original")).StatusCode);
+        Assert.Equal(HttpStatusCode.MethodNotAllowed, (await buyer.GetAsync(reader)).StatusCode);
+        using var original = await buyer.PostAsync(reader, null);
+        Assert.Equal("application/json", original.Content.Headers.ContentType?.MediaType);
+        Assert.Null(original.Content.Headers.ContentDisposition);
         Assert.True(original.Headers.CacheControl!.NoStore);
-        Assert.Equal(first, await original.Content.ReadAsByteArrayAsync());
+        var payload = await Json(original);
+        Assert.Equal(first, payload.GetProperty("payload").GetBytesFromBase64());
+        Assert.Equal(Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(first)), payload.GetProperty("revision").GetString());
+        using var retry = await buyer.PostAsync(reader, null);
+        Assert.Equal(HttpStatusCode.OK, retry.StatusCode);
+        using var blocked = await buyer.PostAsync(reader, null);
+        Assert.Equal(HttpStatusCode.TooManyRequests, blocked.StatusCode);
+        Assert.NotNull(blocked.Headers.RetryAfter);
+
+        var preview = $"/api/cent/v1/admin/documents/{content.DocId}/preview/reader-content";
+        Assert.Equal(HttpStatusCode.Forbidden, (await buyer.PostAsync(preview, null)).StatusCode);
+        using var previewResponse = await admin.PostAsync(preview, null);
+        Assert.Null(previewResponse.Content.Headers.ContentDisposition);
+        Assert.Equal(first, (await Json(previewResponse)).GetProperty("payload").GetBytesFromBase64());
         Assert.Equal(HttpStatusCode.NotFound, (await buyer.GetAsync(legacyPage)).StatusCode);
         using var verify = factory.Services.CreateScope();
         var storage = verify.ServiceProvider.GetRequiredService<CentDbContext>();

@@ -24,7 +24,7 @@ internal static class CentOriginalLessonFiles
 
     internal static void Map(RouteGroupBuilder group)
     {
-        group.MapGet("/documents/{id:guid}/original", ReadStudent).RequireAuthorization("CentUser").RequireRateLimiting("cent-pages");
+        group.MapPost("/documents/{id:guid}/reader-content", ReadStudent).RequireAuthorization("CentUser").RequireRateLimiting("cent-pages");
         var admin = group.MapGroup("/admin").RequireAuthorization("CentAdmin:content");
         admin.MapPost("/lesson-files", Upload);
     }
@@ -46,13 +46,30 @@ internal static class CentOriginalLessonFiles
         CentReaderProtection protection, IConfiguration config, HttpContext http, CancellationToken ct)
     {
         var doc = await access.RequireDocument(actor.UserId(), id, ct);
-        await using var permit = await protection.Enter(actor.UserId(), http.Connection.RemoteIpAddress?.ToString() ?? "unknown", id, false, ct);
-        var source = await Resolve(db, doc, config, ct) ?? throw Missing();
-        await Serve(source, id, db, http, ct);
+        await using var permit = await protection.Enter(actor.UserId(), http.Connection.RemoteIpAddress?.ToString() ?? "unknown", id, false, ct, original: true);
+        return await ServeReader(doc, db, config, http, ct);
+    }
+
+    internal static async Task<IResult> ServeReader(CentDocument document, CentDbContext db, IConfiguration config, HttpContext http, CancellationToken ct)
+    {
+        var source = await Resolve(db, document, config, ct) ?? throw Missing();
+        var payload = await ReadBytes(source, document.Id, db, ct);
+        // The study viewer consumes JSON. Returning an attachment here hands the fetch to download managers.
+        await Results.Ok(new { source.Revision, payload }).ExecuteAsync(http);
         return Results.Empty;
     }
 
     internal static async Task Serve(FileInfo source, Guid documentId, CentDbContext db, HttpContext http, CancellationToken ct)
+    {
+        var bytes = await ReadBytes(source, documentId, db, ct);
+        http.Response.Headers.CacheControl = "private, no-store";
+        http.Response.Headers.XContentTypeOptions = "nosniff";
+        http.Response.Headers.ContentSecurityPolicy = "default-src 'none'; sandbox";
+        // Only the explicit admin download returns an attachment.
+        await Results.File(bytes, "application/octet-stream", source.Name).ExecuteAsync(http);
+    }
+
+    private static async Task<byte[]> ReadBytes(FileInfo source, Guid documentId, CentDbContext db, CancellationToken ct)
     {
         byte[]? bytes;
         if (source.SourceId is { } sourceId) {
@@ -65,12 +82,7 @@ internal static class CentOriginalLessonFiles
                            where document.Id == documentId && document.OriginalFileHash == source.Revision
                            select original.Bytes).SingleOrDefaultAsync(ct);
         }
-        if (bytes is null) throw Missing();
-        http.Response.Headers.CacheControl = "private, no-store";
-        http.Response.Headers.XContentTypeOptions = "nosniff";
-        http.Response.Headers.ContentSecurityPolicy = "default-src 'none'; sandbox";
-        // This URL is a byte endpoint. Active HTML belongs only in the isolated viewer.
-        await Results.File(bytes, "application/octet-stream", source.Name).ExecuteAsync(http);
+        return bytes ?? throw Missing();
     }
 
     private static async Task<IResult> Upload(ClaimsPrincipal actor, CentDbContext db, HttpContext http, CancellationToken ct)
