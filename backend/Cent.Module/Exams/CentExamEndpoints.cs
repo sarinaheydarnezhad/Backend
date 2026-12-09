@@ -1,7 +1,10 @@
+using System.Globalization;
 using System.Security.Claims;
+using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Routing;
@@ -15,8 +18,11 @@ namespace Cent.Module.Exams;
 
 public static class CentExamEndpoints
 {
+    internal sealed record DiscountCheckoutInput(string? DiscountToken);
+
     public static IServiceCollection AddCentExams(this IServiceCollection services)
     {
+        services.AddDataProtection();
         services.TryAddSingleton(TimeProvider.System);
         services.TryAddScoped<CentExamStore>();
         services.TryAddScoped<ICentExamStore>(sp => sp.GetRequiredService<CentExamStore>());
@@ -30,8 +36,11 @@ public static class CentExamEndpoints
         var group = cent.MapGroup("/assessment");
         group.AddEndpointFilter(async (context, next) => {
             try { return await next(context); }
-            catch (CentException e) { return Results.Json(new { code = e.Code, message = e.Message,
-                currentState = e.Data["currentState"] }, statusCode: e.Status); }
+            catch (CentException e) {
+                if (e.RetryAfterSeconds is { } retry) context.HttpContext.Response.Headers.RetryAfter = retry.ToString(CultureInfo.InvariantCulture);
+                return Results.Json(new { code = e.Code, message = e.Message,
+                    currentState = e.Data["currentState"] }, statusCode: e.Status);
+            }
         });
         group.MapGet("/exam-versions", async (HttpContext http, CentExamService s, CancellationToken ct) =>
             Results.Ok(await s.Versions(ct, await SignedInOwner(http))));
@@ -39,8 +48,29 @@ public static class CentExamEndpoints
             Results.Ok(await s.Configuration(versionId, ct, await SignedInOwner(http))));
         group.MapGet("/exam-versions/{versionId}/access", async (string versionId, ClaimsPrincipal p, [FromServices] CentExamStore store, CancellationToken ct) =>
             Results.Ok(await store.PaidAccess(p.UserId(), versionId, ct))).RequireAuthorization("CentUser");
-        group.MapPost("/exam-versions/{versionId}/checkout", async (string versionId, ClaimsPrincipal p, [FromServices] CentPayments payments, CancellationToken ct) =>
-            Results.Ok(await payments.ExamCheckout(p.UserId(), versionId, p.FindFirstValue(ClaimTypes.Email)!, ct))).RequireAuthorization("CentUser");
+        group.MapPost("/exam-versions/{versionId}/discount", async (string versionId, CentDiscountCodes.ApplyInput input,
+            ClaimsPrincipal p, [FromServices] CentPayments payments, IDataProtectionProvider protection, CancellationToken ct) => {
+            var user = p.UserId();
+            var (discount, payableRial) = await payments.PreviewExamDiscount(user, versionId, input.Code, ct);
+            var quote = new CentPayments.ExamDiscountInput(discount.Id, payableRial);
+            var discountToken = DiscountProtector(protection, user, versionId)
+                .Protect(JsonSerializer.Serialize(quote), TimeSpan.FromMinutes(15));
+            return Results.Ok(new { discount = new { discount.Code, discount.AmountRial }, payableRial, discountToken });
+        }).RequireAuthorization("CentUser");
+        group.MapPost("/exam-versions/{versionId}/checkout", async (string versionId, [FromBody] DiscountCheckoutInput? input,
+            ClaimsPrincipal p, [FromServices] CentPayments payments, IDataProtectionProvider protection, CancellationToken ct) => {
+            var user = p.UserId();
+            CentPayments.ExamDiscountInput? quote = null;
+            if (input?.DiscountToken is { Length: > 0 } token) {
+                try {
+                    quote = JsonSerializer.Deserialize<CentPayments.ExamDiscountInput>(
+                        DiscountProtector(protection, user, versionId).Unprotect(token));
+                } catch (CryptographicException) {
+                    throw new CentException(409, "discount_quote_expired", "اعتبار پیش‌نمایش تخفیف تمام شده است. کد را دوباره اعمال کنید.");
+                }
+            }
+            return Results.Ok(await payments.ExamCheckout(user, versionId, p.FindFirstValue(ClaimTypes.Email)!, ct, quote));
+        }).RequireAuthorization("CentUser");
         var attempts = group.MapGroup("/mock-attempts").RequireAuthorization("CentUser");
         attempts.MapPost("/", async (StartMockExam input, ClaimsPrincipal p, CentExamService s, CancellationToken ct) => {
             var response = await s.Start(p.UserId(), input, ct);
@@ -163,6 +193,9 @@ public static class CentExamEndpoints
         CentExamAssembly.Assemble(actor, Guid.NewGuid(), definition, await CentExamReleaseContent.Resolve(release!, (ids, token) => CentAdminExamDrafts.LoadBank(db, ids, token), ct),
             "publication-validation", DateTimeOffset.UnixEpoch);
     }
+
+    private static ITimeLimitedDataProtector DiscountProtector(IDataProtectionProvider provider, Guid buyer, string versionId) =>
+        provider.CreateProtector("Cent.ExamDiscount.v1", buyer.ToString("N"), versionId).ToTimeLimitedDataProtector();
 
     private static async Task<Guid?> SignedInOwner(HttpContext http)
     {

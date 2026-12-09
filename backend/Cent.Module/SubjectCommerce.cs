@@ -13,7 +13,7 @@ public sealed record SubjectQuoteLine(string SubjectId, Guid ProductId, string T
     long ListRial, long DiscountRial, long PayableRial, DateTimeOffset? CurrentAccessEnd, int Months = 12);
 public sealed record SubjectQuote(Guid Id, string[] SubjectIds, int DistinctCount, long SubtotalRial, int DiscountPercent,
     long DiscountRial, long PayableRial, string Currency, string PricingVersion, string TermPolicy,
-    DateTimeOffset ExpiresAt, SubjectQuoteLine[] Lines, CartQuoteItem[]? Items = null);
+    DateTimeOffset ExpiresAt, SubjectQuoteLine[] Lines, CartQuoteItem[]? Items = null, CentAppliedDiscount? CodeDiscount = null);
 public static class CentSubjectPricing
 {
     public const string Version = "subject-irr-2026-v1";
@@ -66,6 +66,27 @@ public sealed class CentSubjectCommerce(CentDbContext db, CentGateway gateway)
         return quote;
     }
 
+    public async Task<SubjectQuote> ApplyDiscount(Guid owner, Guid quoteId, string? code, CancellationToken ct)
+    {
+        var row = await db.Set<CentSubjectQuote>().AsNoTracking().SingleOrDefaultAsync(q => q.Id == quoteId && q.UserId == owner, ct)
+            ?? throw new CentException(404, "quote_not_found", "پیش‌فاکتور پیدا نشد.");
+        var quote = JsonSerializer.Deserialize<SubjectQuote>(row.PayloadJson, Json)!;
+        CentModule.Check(row.OrderId is null && row.ExpiresAt > DateTimeOffset.UtcNow && quote.CodeDiscount is null,
+            "برای اعمال کد تخفیف، پیش‌فاکتور تازه بگیرید.", 409, "quote_expired");
+        var discount = await CentDiscountCodes.Preview(db, owner, code, quote.PayableRial, ct);
+        // Allocate the adjustment across the order lines without losing any rial to rounding.
+        long runningPayable = 0, allocated = 0;
+        var lines = quote.Lines.Select(line => {
+            runningPayable += line.PayableRial;
+            var cumulativeDiscount = (long)((decimal)runningPayable * discount.AmountRial / quote.PayableRial);
+            var share = cumulativeDiscount - allocated;
+            allocated = cumulativeDiscount;
+            return line with { PayableRial = line.PayableRial - share, DiscountRial = line.DiscountRial + share };
+        }).ToArray();
+        return await SaveQuote(owner, quote with { Id = Guid.NewGuid(), Lines = lines, CodeDiscount = discount,
+            DiscountRial = quote.DiscountRial + discount.AmountRial, PayableRial = quote.PayableRial - discount.AmountRial }, ct);
+    }
+
     private static async Task CheckCourseNotOwned(CentDbContext db, Guid owner, Guid? trainingId, CancellationToken ct)
     {
         var now = DateTimeOffset.UtcNow;
@@ -104,7 +125,6 @@ public sealed class CentSubjectCommerce(CentDbContext db, CentGateway gateway)
     public async Task<object> Checkout(Guid owner, Guid quoteId, Guid requestId, bool acceptRenewal, string email, CancellationToken ct)
     {
         CentModule.Check(requestId != Guid.Empty, "شناسه درخواست لازم است.");
-        gateway.CheckReady();
         CentOrder order;
         await using (var tx = await db.Database.BeginTransactionAsync(ct)) {
             await Lock(owner, ct);
@@ -134,9 +154,15 @@ public sealed class CentSubjectCommerce(CentDbContext db, CentGateway gateway)
                     await CheckPendingCourseOrder(db, owner, trainingId, ct);
                 }
                 var title = string.Join("، ", q.Items?.Select(i => i.Title) ?? q.Lines.Select(l => l.Title));
+                if (q.CodeDiscount is { } discount) {
+                    var current = await CentDiscountCodes.Reserve(db, owner, discount.Id, q.PayableRial + discount.AmountRial, ct);
+                    CentModule.Check(current == discount, "مبلغ تخفیف تغییر کرده است. کد را دوباره اعمال کنید.", 409, "discount_changed");
+                }
+                var provider = q.PayableRial == 0 ? CentGateway.NoPaymentProvider : gateway.Provider;
+                gateway.CheckReady(provider);
                 order = new CentOrder { UserId = owner, ProductId = q.Lines[0].ProductId, RequestId = requestId,
                     Kind = "SUBJECT_ORDER", Title = title.Length <= 200 ? title : title[..199] + "…", AmountRial = q.PayableRial,
-                    Provider = gateway.Provider };
+                    Provider = provider, DiscountCodeId = q.CodeDiscount?.Id };
                 db.Orders.Add(order); row.OrderId = order.Id;
                 db.Add(new CentSubjectOrder { OrderId = order.Id, QuoteId = q.Id, PayloadJson = row.PayloadJson });
                 foreach (var l in q.Lines) db.Add(new CentSubjectOrderLine { OrderId = order.Id, SubjectId = l.SubjectId,
@@ -268,6 +294,8 @@ public static class CentSubjectEndpoints
             Results.Ok(await service.Quote(p.UserId(), input.SubjectIds, ct))).RequireAuthorization("CentUser");
         group.MapPost("/cart-quotes", async (CartInput input, ClaimsPrincipal p, CentSubjectCommerce service, CancellationToken ct) =>
             Results.Ok(await service.QuoteCart(p.UserId(), input.Items, ct))).RequireAuthorization("CentUser");
+        group.MapPost("/subject-quotes/{id:guid}/discount", async (Guid id, CentDiscountCodes.ApplyInput input, ClaimsPrincipal p, CentSubjectCommerce service, CancellationToken ct) =>
+            Results.Ok(await service.ApplyDiscount(p.UserId(), id, input.Code, ct))).RequireAuthorization("CentUser");
         group.MapPost("/subject-checkout", async (CheckoutInput input, ClaimsPrincipal p, CentSubjectCommerce service, CancellationToken ct) =>
             Results.Ok(await service.Checkout(p.UserId(), input.QuoteId, input.RequestId, input.AcceptRenewal, p.FindFirstValue(ClaimTypes.Email)!, ct))).RequireAuthorization("CentUser");
         group.MapPost("/me/orders/{id:guid}/resume", async (Guid id, ClaimsPrincipal p, CentSubjectCommerce s, CancellationToken ct) =>

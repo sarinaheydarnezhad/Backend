@@ -75,6 +75,80 @@ public sealed class SubjectCommerceTests
     }
     private static JsonElement AsJson(object value) => JsonSerializer.SerializeToElement(value, new JsonSerializerOptions(JsonSerializerDefaults.Web));
 
+    [Theory]
+    [InlineData(false, 980000, 8820000)]
+    [InlineData(true, 10, 8820000)]
+    [InlineData(true, 100, 0)]
+    public async Task Discount_prices_are_frozen_in_the_order_and_single_use_is_enforced(bool percentage, long value, long payable)
+    {
+        await using var f = await Fixture.Create();
+        var discount = new CentDiscountCode { Code = "ABCDEF0123456789", Percentage = percentage, Value = value, UserLimit = 1 };
+        var otherBuyer = new CentUser { Email = "other@example.invalid", NormalizedEmail = "OTHER@EXAMPLE.INVALID" };
+        f.Db.AddRange(discount, otherBuyer);
+        await f.Db.SaveChangesAsync();
+
+        var original = await f.Commerce.Quote(f.Owner.Id, ["math", "reading"], default);
+        var quote = await f.Commerce.ApplyDiscount(f.Owner.Id, original.Id, " abcdef0123456789 ", default);
+        var other = await f.Commerce.Quote(otherBuyer.Id, ["math"], default);
+        var otherDiscount = await f.Commerce.ApplyDiscount(otherBuyer.Id, other.Id, discount.Code, default);
+        Assert.Equal(payable, quote.PayableRial);
+        Assert.Equal(payable, quote.Lines.Sum(l => l.PayableRial));
+        Assert.Equal(original.PayableRial - payable, quote.CodeDiscount!.AmountRial);
+
+        var requestId = Guid.NewGuid();
+        var checkout = AsJson(await f.Commerce.Checkout(f.Owner.Id, quote.Id, requestId, false, f.Owner.Email, default));
+        var orderId = checkout.GetProperty("id").GetGuid();
+        Assert.Equal(payable, checkout.GetProperty("amountRial").GetInt64());
+        var order = await f.Db.Orders.AsNoTracking().SingleAsync();
+        Assert.Equal(discount.Id, order.DiscountCodeId);
+        if (payable == 0) {
+            Assert.Equal("NO_PAYMENT", order.Provider);
+            Assert.Equal("PAID", order.Status);
+            Assert.Equal(2, await f.Db.Set<CentSubjectAccess>().CountAsync());
+        }
+        var replay = AsJson(await f.Commerce.Checkout(f.Owner.Id, quote.Id, requestId, false, f.Owner.Email, default));
+        Assert.Equal(orderId, replay.GetProperty("id").GetGuid());
+        var error = await Assert.ThrowsAsync<CentException>(() =>
+            f.Commerce.Checkout(otherBuyer.Id, otherDiscount.Id, Guid.NewGuid(), false, otherBuyer.Email, default));
+        Assert.Equal("discount_finished", error.Code);
+        Assert.Equal(1, await f.Db.Orders.CountAsync());
+    }
+
+    [Fact]
+    public async Task Expired_and_deactivated_discounts_look_finished_and_five_failures_lock_the_buyer()
+    {
+        await using var f = await Fixture.Create();
+        var inactive = new CentDiscountCode { Code = "0000000000000001", Value = 100, DeactivatedAtUtc = DateTime.UtcNow };
+        var expired = new CentDiscountCode { Code = "0000000000000002", Value = 100, ExpiresAtUtc = DateTime.UtcNow.AddMinutes(-1) };
+        var active = new CentDiscountCode { Code = "0000000000000003", Value = 100 };
+        f.Db.AddRange(inactive, expired, active);
+        await f.Db.SaveChangesAsync();
+        var quote = await f.Commerce.Quote(f.Owner.Id, ["math"], default);
+        Task<SubjectQuote> Apply(string code) => f.Commerce.ApplyDiscount(f.Owner.Id, quote.Id, code, default);
+
+        var deactivated = await Assert.ThrowsAsync<CentException>(() => Apply(inactive.Code));
+        var ended = await Assert.ThrowsAsync<CentException>(() => Apply(expired.Code));
+        Assert.Equal("discount_finished", deactivated.Code);
+        Assert.Equal(deactivated.Message, ended.Message);
+        for (var i = 0; i < 2; i++)
+            Assert.Equal("discount_invalid", (await Assert.ThrowsAsync<CentException>(() => Apply("wrong"))).Code);
+        var fifth = await Assert.ThrowsAsync<CentException>(() => Apply("wrong"));
+        Assert.Equal("discount_attempt_limit", fifth.Code);
+        Assert.Equal(900, fifth.RetryAfterSeconds);
+        f.Db.ChangeTracker.Clear();
+        Assert.Equal("discount_attempt_limit", (await Assert.ThrowsAsync<CentException>(() => Apply(active.Code))).Code);
+        await f.Db.Set<CentDiscountAttempts>().ExecuteUpdateAsync(s => s.SetProperty(a => a.WindowEndsAtUtc, DateTime.UtcNow.AddMinutes(-1)));
+        f.Db.ChangeTracker.Clear();
+        var discounted = await Apply(active.Code);
+        Assert.Equal(quote.PayableRial - 100, discounted.PayableRial);
+        await f.Db.Set<CentDiscountCode>().Where(d => d.Id == active.Id)
+            .ExecuteUpdateAsync(s => s.SetProperty(d => d.DeactivatedAtUtc, DateTime.UtcNow));
+        var checkout = await Assert.ThrowsAsync<CentException>(() =>
+            f.Commerce.Checkout(f.Owner.Id, discounted.Id, Guid.NewGuid(), false, f.Owner.Email, default));
+        Assert.Equal("discount_finished", checkout.Code);
+        Assert.Empty(await f.Db.Orders.ToListAsync());
+    }
+
     private sealed class Provider : HttpMessageHandler
     {
         public bool Success;

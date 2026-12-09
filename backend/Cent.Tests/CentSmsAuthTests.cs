@@ -61,11 +61,14 @@ public sealed class CentSmsAuthTests
         Assert.Equal(challenge.Phone, profile.GetProperty("phone").GetString());
         Assert.Equal(HttpStatusCode.NotFound, (await host.Client.GetAsync("/api/v1/me")).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await host.VerifyResponse(challenge)).StatusCode);
-        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsync("/api/cent/v1/auth/logout", null)).StatusCode);
-        Assert.Equal(HttpStatusCode.Unauthorized, (await host.Client.GetAsync("/api/cent/v1/me")).StatusCode);
         host.Clock.Advance(61);
         var returning = await host.Verify(await host.Request());
         Assert.Equal(id, returning.GetProperty("user").GetProperty("id").GetGuid());
+        Assert.Equal(HttpStatusCode.Unauthorized, (await host.Client.GetAsync("/api/cent/v1/me")).StatusCode);
+        host.Client.DefaultRequestHeaders.Authorization = new("Bearer", returning.GetProperty("token").GetString());
+        Assert.Equal(HttpStatusCode.OK, (await host.Client.GetAsync("/api/cent/v1/me")).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.PostAsync("/api/cent/v1/auth/logout", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await host.Client.GetAsync("/api/cent/v1/me")).StatusCode);
         using var final = host.App.Services.CreateScope(); var db = final.ServiceProvider.GetRequiredService<CentDbContext>();
         var account = Assert.Single(await db.Users.ToListAsync());
         Assert.Equal(challenge.Phone, account.Phone);
@@ -143,6 +146,8 @@ public sealed class CentSmsAuthTests
         var linked = await host.Verify(challenge, link: true);
         Assert.Equal(id, linked.GetProperty("user").GetProperty("id").GetGuid());
         Assert.Equal(challenge.Phone, linked.GetProperty("user").GetProperty("phone").GetString());
+        Assert.Equal(HttpStatusCode.Unauthorized, (await host.Client.GetAsync("/api/cent/v1/me")).StatusCode);
+        host.Client.DefaultRequestHeaders.Authorization = new("Bearer", linked.GetProperty("token").GetString());
         using var replacement = await host.Client.PostAsJsonAsync("/api/cent/v1/auth/identities/sms/request", new { phone = "09912345678" });
         Assert.Equal(HttpStatusCode.Conflict, replacement.StatusCode);
         Assert.Equal(1, host.Sender.Calls);
@@ -206,10 +211,13 @@ public sealed class CentSmsAuthTests
         Assert.Equal("سارا احمدی", original.GetProperty("user").GetProperty("name").GetString());
         using var signedIn = await Login(initial);
         Assert.Equal(HttpStatusCode.OK, signedIn.StatusCode);
-        var passwordUser = (await signedIn.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("user");
+        var passwordSession = await signedIn.Content.ReadFromJsonAsync<JsonElement>();
+        var passwordUser = passwordSession.GetProperty("user");
         Assert.Equal("سارا احمدی", passwordUser.GetProperty("name").GetString());
         Assert.Equal(challenge.Phone, passwordUser.GetProperty("phone").GetString());
         Assert.True(passwordUser.GetProperty("hasPassword").GetBoolean());
+        Assert.Equal(HttpStatusCode.Unauthorized, await ProfileStatus(host.Client, original));
+        Assert.Equal(HttpStatusCode.OK, await ProfileStatus(host.Client, passwordSession));
 
         host.Clock.Advance(61);
         using var request = await host.Client.PostAsJsonAsync("/api/cent/v1/auth/password/reset/request", new { phone });
@@ -225,10 +233,7 @@ public sealed class CentSmsAuthTests
         using var oldLogin = await Login(initial);
         Assert.Equal(HttpStatusCode.Unauthorized, oldLogin.StatusCode);
 
-        using var profile = new HttpRequestMessage(HttpMethod.Get, "/api/cent/v1/me");
-        profile.Headers.Authorization = new("Bearer", original.GetProperty("token").GetString());
-        using var revoked = await host.Client.SendAsync(profile);
-        Assert.Equal(HttpStatusCode.Unauthorized, revoked.StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, await ProfileStatus(host.Client, passwordSession));
         using var newLogin = await Login(replacement);
         Assert.Equal(HttpStatusCode.OK, newLogin.StatusCode);
         var restored = await newLogin.Content.ReadFromJsonAsync<JsonElement>();
@@ -238,6 +243,51 @@ public sealed class CentSmsAuthTests
             host.Client.PostAsJsonAsync("/api/cent/v1/auth/password/login", new { phone, password });
         Task<HttpResponseMessage> Reset(CentSmsRequested sms, string code) =>
             host.Client.PostAsJsonAsync("/api/cent/v1/auth/password/reset/verify", new { sms.ChallengeId, code, password = replacement });
+    }
+
+    [Fact]
+    public async Task Concurrent_password_logins_leave_one_session_and_do_not_revoke_other_accounts()
+    {
+        const string phone = "09123456789";
+        const string password = "Cent-one";
+        using var host = new SmsHost(fileDatabase: true);
+        var challenge = await host.Request();
+        using var registration = await host.Client.PostAsJsonAsync("/api/cent/v1/auth/sms/verify",
+            new { challenge.ChallengeId, code = host.Sender.Code, password });
+        Assert.Equal(HttpStatusCode.OK, registration.StatusCode);
+        var original = await registration.Content.ReadFromJsonAsync<JsonElement>();
+        using var otherAccount = await TestAccounts.Create(host.App, "other@example.com");
+        var otherSession = await otherAccount.Content.ReadFromJsonAsync<JsonElement>();
+        using var firstDevice = host.App.CreateClient();
+        using var secondDevice = host.App.CreateClient();
+
+        using var rejected = await firstDevice.PostAsJsonAsync("/api/cent/v1/auth/password/login", new { phone, password = "wrong-password" });
+        Assert.Equal(HttpStatusCode.Unauthorized, rejected.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, await ProfileStatus(firstDevice, original));
+
+        var logins = await Task.WhenAll(
+            firstDevice.PostAsJsonAsync("/api/cent/v1/auth/password/login", new { phone, password }),
+            secondDevice.PostAsJsonAsync("/api/cent/v1/auth/password/login", new { phone, password }));
+        using var firstLogin = logins[0];
+        using var secondLogin = logins[1];
+        Assert.Equal(HttpStatusCode.OK, firstLogin.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, secondLogin.StatusCode);
+        var statuses = new[] {
+            await ProfileStatus(firstDevice, await firstLogin.Content.ReadFromJsonAsync<JsonElement>()),
+            await ProfileStatus(secondDevice, await secondLogin.Content.ReadFromJsonAsync<JsonElement>())
+        };
+        Assert.Single(statuses, status => status == HttpStatusCode.OK);
+        Assert.Single(statuses, status => status == HttpStatusCode.Unauthorized);
+        Assert.Equal(HttpStatusCode.Unauthorized, await ProfileStatus(host.Client, original));
+        Assert.Equal(HttpStatusCode.OK, await ProfileStatus(host.Client, otherSession));
+    }
+
+    private static async Task<HttpStatusCode> ProfileStatus(HttpClient client, JsonElement session)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/api/cent/v1/me");
+        request.Headers.Authorization = new("Bearer", session.GetProperty("token").GetString());
+        using var response = await client.SendAsync(request);
+        return response.StatusCode;
     }
 
     [Fact]

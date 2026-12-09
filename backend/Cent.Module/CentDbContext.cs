@@ -54,6 +54,7 @@ public class CentDbContext(DbContextOptions<CentDbContext> options) : DbContext(
         });
         CentSmsModel.Configure(b);
         CentSubjectCommerceModel.Configure(b);
+        CentDiscountCodes.Configure(b);
         Exams.CentExamModel.Configure(b);
         CentCurriculumModel.Configure(b);
         Curriculum.CurriculumReleases.Configure(b);
@@ -139,6 +140,8 @@ public class CentDbContext(DbContextOptions<CentDbContext> options) : DbContext(
             e.Property(x => x.Authority).HasMaxLength(100).IsUnicode(false);
             e.Property(x => x.Reference).HasMaxLength(100).IsUnicode(false);
             e.HasIndex(x => new { x.UserId, x.RequestId }).IsUnique();
+            e.HasIndex(x => new { x.DiscountCodeId, x.UserId }).IsUnique().HasFilter("[DiscountCodeId] IS NOT NULL");
+            e.HasOne<CentDiscountCode>().WithMany().HasForeignKey(x => x.DiscountCodeId).OnDelete(DeleteBehavior.NoAction);
             e.HasIndex(x => x.Authority).IsUnique().HasFilter("[Authority] IS NOT NULL");
             e.HasIndex(x => new { x.Provider, x.Reference }).IsUnique().HasFilter("[Reference] IS NOT NULL");
             e.HasOne<CentUser>().WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.NoAction);

@@ -854,7 +854,7 @@ public sealed class AdminApiTests
     public async Task Every_admin_route_denies_anonymous_and_students_and_never_leaks_secrets()
     {
         await using var f = await Host.Create();
-        string[] paths = ["access", "overview", "users", "orders", "subscriptions", "resources", "question-bank", "assessments", "curriculum", "reports", "roles", "settings", "audit", "trainings", "questions/"];
+        string[] paths = ["access", "overview", "users", "orders", "discounts", "subscriptions", "resources", "question-bank", "assessments", "curriculum", "reports", "roles", "settings", "audit", "trainings", "questions/"];
         foreach (var path in paths) {
             f.As(null); Assert.Equal(HttpStatusCode.Unauthorized, (await f.Client.GetAsync("/api/cent/v1/admin/" + path)).StatusCode);
             f.As("STUDENT"); Assert.Equal(HttpStatusCode.Forbidden, (await f.Client.GetAsync("/api/cent/v1/admin/" + path)).StatusCode);
@@ -983,11 +983,13 @@ public sealed class AdminApiTests
     [InlineData("free")]
     [InlineData("paid")]
     [InlineData("paid-no-payment")]
+    [InlineData("paid-discount")]
     [InlineData("subscription")]
     public async Task Admin_can_publish_bank_exams_with_the_selected_access_mode(string mode)
     {
         await using var f = await Host.Create(examsEnabled: true);
         var noPayment = mode == "paid-no-payment";
+        var discounted = mode == "paid-discount";
         if (noPayment) f.Configuration["Cent:Payments:AllowDevelopmentMock"] = "false";
         const string admin = "/api/cent/v1/admin";
         const string drafts = admin + "/assessment-drafts";
@@ -1025,7 +1027,7 @@ public sealed class AdminApiTests
         var id = created.GetProperty("id").GetString();
         Assert.Equal(id, (await Json(await f.Client.PostAsJsonAsync(drafts, input))).GetProperty("id").GetString());
         Assert.Equal(HttpStatusCode.NotFound, (await f.Client.GetAsync($"{publicExams}/{id}/configuration")).StatusCode);
-        var paid = mode is "paid" or "paid-no-payment";
+        var paid = mode is "paid" or "paid-no-payment" or "paid-discount";
         var subscription = mode == "subscription";
         (await f.Client.PostAsJsonAsync($"{drafts}/{id}/publish", new {
             revision = created.GetProperty("revision").GetInt32(), priceRial = paid ? 200_000 : 0,
@@ -1121,9 +1123,24 @@ public sealed class AdminApiTests
         }
         if (paid) {
             Assert.Equal(HttpStatusCode.Forbidden, (await f.Client.PostAsJsonAsync(attempts, request)).StatusCode);
-            var purchase = await Json(await f.Client.PostAsync($"{publicExams}/{id}/checkout", null));
-            if (noPayment) Assert.Equal("NO_PAYMENT", purchase.GetProperty("provider").GetString());
-            Assert.Equal(150_000, purchase.GetProperty("amountRial").GetInt32());
+            JsonElement purchase;
+            if (discounted) {
+                f.As("FinanceManager");
+                var createdCode = await Json(await f.Client.PostAsJsonAsync(admin + "/discounts", new { value = 100, percentage = true, userLimit = 1 }));
+                var code = createdCode.GetProperty("code").GetString();
+                Assert.Equal(code, Assert.Single((await Json(await f.Client.GetAsync(admin + "/discounts"))).EnumerateArray()).GetProperty("code").GetString());
+                f.As("STUDENT");
+                var discountPreview = await Json(await f.Client.PostAsJsonAsync($"{publicExams}/{id}/discount", new { code }));
+                Assert.Equal(0, discountPreview.GetProperty("payableRial").GetInt32());
+                purchase = await Json(await f.Client.PostAsJsonAsync($"{publicExams}/{id}/checkout", new {
+                    discountToken = discountPreview.GetProperty("discountToken").GetString()
+                }));
+                f.As("FinanceManager");
+                Assert.Empty((await Json(await f.Client.GetAsync(admin + "/discounts"))).EnumerateArray());
+                f.As("STUDENT");
+            } else purchase = await Json(await f.Client.PostAsync($"{publicExams}/{id}/checkout", null));
+            if (noPayment || discounted) Assert.Equal("NO_PAYMENT", purchase.GetProperty("provider").GetString());
+            Assert.Equal(discounted ? 0 : 150_000, purchase.GetProperty("amountRial").GetInt32());
             Assert.Equal("PAID", purchase.GetProperty("status").GetString());
             var access = await Json(await f.Client.GetAsync($"{publicExams}/{id}/access"));
             request = request with { requestId = access.GetProperty("orderId").GetGuid() };
@@ -1156,7 +1173,7 @@ public sealed class AdminApiTests
             Assert.Equal(JsonValueKind.Null, access.GetProperty("activeAttemptId").ValueKind);
             Assert.Equal(attempt, (await Json(await f.Client.PostAsJsonAsync(attempts, request))).GetProperty("attemptId").GetGuid());
             Assert.Equal(HttpStatusCode.Forbidden, (await f.Client.PostAsJsonAsync(attempts, request with { requestId = Guid.NewGuid() })).StatusCode);
-            var secondPurchase = await Json(await f.Client.PostAsync($"{publicExams}/{id}/checkout", null));
+            var secondPurchase = await Json(await f.Client.PostAsJsonAsync($"{publicExams}/{id}/checkout", new { }));
             Assert.NotEqual(request.requestId, secondPurchase.GetProperty("id").GetGuid());
         } else if (mode == "free") {
             f.As("ExamManager");

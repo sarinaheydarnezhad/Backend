@@ -89,8 +89,8 @@ public sealed class CentExamStore(CentDbContext db, TimeProvider clock) : ICentE
     public async Task<bool> IsPaidAttempt(Guid owner, string versionId, Guid requestId, CancellationToken ct)
     {
         // The attempt's request ID is the order or package credit consumed at start.
-        var paidOrders = db.Orders.Where(o => o.UserId == owner && o.Status == "PAID" && o.AmountRial > 0 &&
-            o.Provider != CentGateway.NoPaymentProvider);
+        var paidOrders = db.Orders.Where(o => o.UserId == owner && o.Status == "PAID" &&
+            (o.AmountRial > 0 && o.Provider != CentGateway.NoPaymentProvider || o.AmountRial == 0 && o.DiscountCodeId != null));
         if (CentAdminExamDrafts.HasProductId(versionId)) {
             var productId = CentAdminExamDrafts.ProductId(versionId);
             if (await paidOrders.AnyAsync(o => o.Id == requestId && o.ProductId == productId &&

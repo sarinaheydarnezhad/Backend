@@ -262,6 +262,57 @@ namespace Cent.Module.Migrations
                     b.ToTable("cent_curriculum_imports", (string)null);
                 });
 
+            modelBuilder.Entity("Cent.Module.CentDiscountAttempts", b =>
+                {
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("Failures")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime>("WindowEndsAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.HasKey("UserId");
+
+                    b.ToTable("cent_discount_attempts", (string)null);
+                });
+
+            modelBuilder.Entity("Cent.Module.CentDiscountCode", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("Code")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(16)");
+
+                    b.Property<DateTime?>("DeactivatedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime?>("ExpiresAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<bool>("Percentage")
+                        .HasColumnType("bit");
+
+                    b.Property<int?>("UserLimit")
+                        .HasColumnType("int");
+
+                    b.Property<long>("Value")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Code")
+                        .IsUnique();
+
+                    b.ToTable("cent_discount_codes", (string)null);
+                });
+
             modelBuilder.Entity("Cent.Module.CentDocument", b =>
                 {
                     b.Property<Guid>("Id")
@@ -478,6 +529,9 @@ namespace Cent.Module.Migrations
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("datetimeoffset");
 
+                    b.Property<Guid?>("DiscountCodeId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<int?>("DurationDays")
                         .HasColumnType("int");
 
@@ -530,6 +584,10 @@ namespace Cent.Module.Migrations
                     b.HasIndex("ProductId");
 
                     b.HasIndex("TrainingId");
+
+                    b.HasIndex("DiscountCodeId", "UserId")
+                        .IsUnique()
+                        .HasFilter("[DiscountCodeId] IS NOT NULL");
 
                     b.HasIndex("Provider", "Reference")
                         .IsUnique()
@@ -1235,7 +1293,7 @@ namespace Cent.Module.Migrations
 
                     b.ToTable("cent_subject_order_lines", null, t =>
                         {
-                            t.HasCheckConstraint("CK_cent_subject_line_amount", "[ListRial] > 0 AND [DiscountRial] >= 0 AND [PayableRial] = [ListRial] - [DiscountRial] AND [PayableRial] > 0");
+                            t.HasCheckConstraint("CK_cent_subject_line_amount", "[ListRial] > 0 AND [DiscountRial] >= 0 AND [PayableRial] = [ListRial] - [DiscountRial] AND [PayableRial] >= 0");
                         });
                 });
 
@@ -1926,6 +1984,15 @@ namespace Cent.Module.Migrations
                         .OnDelete(DeleteBehavior.NoAction);
                 });
 
+            modelBuilder.Entity("Cent.Module.CentDiscountAttempts", b =>
+                {
+                    b.HasOne("Cent.Module.CentUser", null)
+                        .WithOne()
+                        .HasForeignKey("Cent.Module.CentDiscountAttempts", "UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("Cent.Module.CentDocument", b =>
                 {
                     b.HasOne("Cent.Module.CentSource", null)
@@ -1995,6 +2062,11 @@ namespace Cent.Module.Migrations
 
             modelBuilder.Entity("Cent.Module.CentOrder", b =>
                 {
+                    b.HasOne("Cent.Module.CentDiscountCode", null)
+                        .WithMany()
+                        .HasForeignKey("DiscountCodeId")
+                        .OnDelete(DeleteBehavior.NoAction);
+
                     b.HasOne("Cent.Module.CentProduct", null)
                         .WithMany()
                         .HasForeignKey("ProductId")

@@ -63,7 +63,11 @@ public sealed class CentGoogleGisTests
         var second = await host.Challenge();
         using var login = await host.Complete(second, host.Token(second, c => c["email"] = "changed@example.com"));
         Assert.Equal(HttpStatusCode.OK, login.StatusCode);
-        Assert.Equal(userId, (await login.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("user").GetProperty("id").GetGuid());
+        var replacement = await login.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(userId, replacement.GetProperty("user").GetProperty("id").GetGuid());
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/api/cent/v1/me")).StatusCode);
+        client.DefaultRequestHeaders.Authorization = new("Bearer", replacement.GetProperty("token").GetString());
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/cent/v1/me")).StatusCode);
         using (var scope = host.App.Services.CreateScope()) {
             var db = scope.ServiceProvider.GetRequiredService<CentDbContext>();
             var user = await db.Users.SingleAsync();

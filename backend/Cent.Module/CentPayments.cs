@@ -115,7 +115,19 @@ public sealed class CentGateway(HttpClient http, IConfiguration config, IHostEnv
 
 public sealed class CentPayments(CentDbContext db, CentGateway gateway)
 {
-    internal async Task<object> ExamCheckout(Guid userId, string versionId, string email, CancellationToken ct)
+    internal sealed record ExamDiscountInput(Guid DiscountId, long ExpectedPayableRial);
+
+    internal async Task<(CentAppliedDiscount Discount, long PayableRial)> PreviewExamDiscount(Guid userId, string versionId, string? code, CancellationToken ct)
+    {
+        var product = await Exams.CentExamStore.FindPaidProduct(db, versionId, ct);
+        CentModule.Check(!await Exams.CentExamStore.UnspentOrders(db, userId, product.Id)
+            .AnyAsync(o => o.Status == "PAID" || o.Status == "PENDING", ct),
+            "برای این آزمون، سفارش ثبت‌شده دارید.", 409, "exam_order_exists");
+        var discount = await CentDiscountCodes.Preview(db, userId, code, product.PriceRial, ct);
+        return (discount, product.PriceRial - discount.AmountRial);
+    }
+
+    internal async Task<object> ExamCheckout(Guid userId, string versionId, string email, CancellationToken ct, ExamDiscountInput? input = null)
     {
         CentOrder order;
         await using (var transaction = await db.Database.BeginTransactionAsync(ct)) {
@@ -127,12 +139,23 @@ public sealed class CentPayments(CentDbContext db, CentGateway gateway)
                 .Where(o => o.Status == "PAID" || o.Status == "PENDING").OrderByDescending(o => o.Status == "PAID")
                 .ThenBy(o => o.CreatedAt).FirstOrDefaultAsync(ct);
             if (available is null) {
-                gateway.CheckReady();
+                var amount = product.PriceRial;
+                if (input is not null) {
+                    var discount = await CentDiscountCodes.Reserve(db, userId, input.DiscountId, amount, ct);
+                    amount -= discount.AmountRial;
+                    CentModule.Check(amount == input.ExpectedPayableRial,
+                        "مبلغ سفارش تغییر کرده است. کد را دوباره اعمال کنید.", 409, "discount_changed");
+                }
+                var provider = amount == 0 ? CentGateway.NoPaymentProvider : gateway.Provider;
+                gateway.CheckReady(provider);
                 available = new CentOrder { UserId = userId, ProductId = product.Id, RequestId = Guid.NewGuid(),
-                    Title = product.Title, Kind = product.Kind, AmountRial = product.PriceRial,
-                    Provider = gateway.Provider };
+                    Title = product.Title, Kind = product.Kind, AmountRial = amount,
+                    Provider = provider, DiscountCodeId = input?.DiscountId };
                 db.Orders.Add(available);
                 await db.SaveChangesAsync(ct);
+            } else if (input is not null) {
+                CentModule.Check(available.DiscountCodeId == input.DiscountId && available.AmountRial == input.ExpectedPayableRial,
+                    "برای ادامهٔ سفارش ثبت‌شده، کد تخفیف تازه را حذف کنید.", 409, "exam_order_exists");
             }
             order = available;
             await transaction.CommitAsync(ct);

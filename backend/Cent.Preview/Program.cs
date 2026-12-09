@@ -142,6 +142,41 @@ using (var scope = app.Services.CreateScope()) {
         )
         """);
     await db.Database.ExecuteSqlRawAsync("CREATE TABLE IF NOT EXISTS cent_admin_settings (\"Key\" TEXT NOT NULL PRIMARY KEY, \"Value\" INTEGER NOT NULL)");
+    var orderColumns = await db.Database.SqlQueryRaw<string>("SELECT name AS Value FROM pragma_table_info('cent_orders')").ToListAsync();
+    if (!orderColumns.Contains("DiscountCodeId")) {
+        await using var discountUpgrade = await db.Database.BeginTransactionAsync();
+        await db.Database.ExecuteSqlRawAsync("""
+            CREATE TABLE cent_discount_codes (
+                Id TEXT NOT NULL PRIMARY KEY, Code TEXT NOT NULL, Value INTEGER NOT NULL,
+                Percentage INTEGER NOT NULL, UserLimit INTEGER NULL, ExpiresAtUtc TEXT NULL,
+                DeactivatedAtUtc TEXT NULL
+            );
+            CREATE UNIQUE INDEX IX_cent_discount_codes_Code ON cent_discount_codes(Code);
+            CREATE TABLE cent_discount_attempts (
+                UserId TEXT NOT NULL PRIMARY KEY REFERENCES cent_users(Id) ON DELETE CASCADE,
+                Failures INTEGER NOT NULL, WindowEndsAtUtc TEXT NOT NULL
+            );
+            ALTER TABLE cent_orders ADD COLUMN DiscountCodeId TEXT NULL REFERENCES cent_discount_codes(Id);
+            CREATE UNIQUE INDEX IX_cent_orders_DiscountCodeId_UserId
+                ON cent_orders(DiscountCodeId, UserId) WHERE DiscountCodeId IS NOT NULL;
+            CREATE TABLE cent_subject_order_lines_with_discounts (
+                OrderId TEXT NOT NULL REFERENCES cent_orders(Id), SubjectId TEXT NOT NULL,
+                ProductId TEXT NOT NULL REFERENCES cent_products(Id), ContentReleaseId TEXT NOT NULL,
+                ListRial INTEGER NOT NULL, DiscountRial INTEGER NOT NULL, PayableRial INTEGER NOT NULL,
+                PRIMARY KEY (OrderId, SubjectId),
+                CONSTRAINT CK_cent_subject_line_amount
+                    CHECK (ListRial > 0 AND DiscountRial >= 0 AND PayableRial = ListRial - DiscountRial AND PayableRial >= 0)
+            );
+            INSERT INTO cent_subject_order_lines_with_discounts
+                (OrderId, SubjectId, ProductId, ContentReleaseId, ListRial, DiscountRial, PayableRial)
+            SELECT OrderId, SubjectId, ProductId, ContentReleaseId, ListRial, DiscountRial, PayableRial
+                FROM cent_subject_order_lines;
+            DROP TABLE cent_subject_order_lines;
+            ALTER TABLE cent_subject_order_lines_with_discounts RENAME TO cent_subject_order_lines;
+            CREATE INDEX IX_cent_subject_order_lines_ProductId ON cent_subject_order_lines(ProductId);
+            """);
+        await discountUpgrade.CommitAsync();
+    }
     var packageColumns = await db.Database.SqlQueryRaw<string>("SELECT name AS Value FROM pragma_table_info('cent_recommended_bundles')").ToListAsync();
     if (packageColumns.Count > 0 && !packageColumns.Contains("ExamVersionIdsJson"))
         await db.Database.ExecuteSqlRawAsync("ALTER TABLE cent_recommended_bundles ADD COLUMN ExamVersionIdsJson TEXT NULL");

@@ -94,7 +94,7 @@ public static class CentSubjectCommerceModel
             e.HasOne<CentSubjectQuote>().WithMany().HasForeignKey(x => x.QuoteId).OnDelete(DeleteBehavior.NoAction);
         });
         b.Entity<CentSubjectOrderLine>(e => {
-            e.ToTable("cent_subject_order_lines", t => t.HasCheckConstraint("CK_cent_subject_line_amount", "[ListRial] > 0 AND [DiscountRial] >= 0 AND [PayableRial] = [ListRial] - [DiscountRial] AND [PayableRial] > 0"));
+            e.ToTable("cent_subject_order_lines", t => t.HasCheckConstraint("CK_cent_subject_line_amount", "[ListRial] > 0 AND [DiscountRial] >= 0 AND [PayableRial] = [ListRial] - [DiscountRial] AND [PayableRial] >= 0"));
             e.HasKey(x => new { x.OrderId, x.SubjectId }); e.Property(x => x.SubjectId).HasMaxLength(24); e.Property(x => x.ContentReleaseId).HasMaxLength(100);
             e.HasOne<CentOrder>().WithMany().HasForeignKey(x => x.OrderId).OnDelete(DeleteBehavior.NoAction);
             e.HasOne<CentProduct>().WithMany().HasForeignKey(x => x.ProductId).OnDelete(DeleteBehavior.NoAction);

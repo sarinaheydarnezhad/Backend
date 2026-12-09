@@ -43,6 +43,7 @@ public static class CentAdminConsole
         var admin = cent.MapGroup("/admin").RequireAuthorization("CentAdmin");
         CentAdminManagement.Map(admin);
         CentAdminSettings.Map(admin);
+        CentDiscountCodes.Map(admin);
         admin.MapGet("/access", (ClaimsPrincipal p) => Results.Ok(new {
             role = p.FindFirstValue(ClaimTypes.Role), permissions = CentAdminSecurity.Permissions.Where(x => CentAdminSecurity.Allows(p.FindFirstValue(ClaimTypes.Role), x))
         }));

@@ -224,11 +224,24 @@ public static class CentAuthEndpoints
 
     internal static async Task<object> StartSession(CentUser user, CentDbContext db, CancellationToken ct)
     {
+        // SMS and password sign-in already run in serializable transactions.
+        await using var transaction = db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct)
+            : null;
+        var now = DateTimeOffset.UtcNow;
         var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
-        var session = new CentSession { UserId = user.Id, TokenHash = CentModule.Hash(token), ExpiresAt = DateTimeOffset.UtcNow.AddDays(7) };
-        db.Sessions.Add(session); await db.SaveChangesAsync(ct);
-        return new { token, expiresAt = session.ExpiresAt, user = await ReadProfile(user.Id, db, ct) };
+        var session = new CentSession { UserId = user.Id, TokenHash = CentModule.Hash(token), ExpiresAt = now.AddDays(7) };
+        await RevokeSessions(user.Id, now, db, ct);
+        db.Sessions.Add(session);
+        await db.SaveChangesAsync(ct);
+        var profile = await ReadProfile(user.Id, db, ct);
+        if (transaction is not null) await transaction.CommitAsync(ct);
+        return new { token, expiresAt = session.ExpiresAt, user = profile };
     }
+
+    internal static Task<int> RevokeSessions(Guid userId, DateTimeOffset now, CentDbContext db, CancellationToken ct) =>
+        db.Sessions.Where(s => s.UserId == userId && s.RevokedAt == null)
+            .ExecuteUpdateAsync(update => update.SetProperty(s => s.RevokedAt, now), ct);
 
     private sealed record AccountProfile(Guid Id, string Name, string Email, string Role, string? Phone, bool HasPassword);
 

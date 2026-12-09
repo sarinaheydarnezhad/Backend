@@ -14,9 +14,7 @@ public sealed class ProductionPrerequisiteTests
         using var db = new CentDbContext(new DbContextOptionsBuilder<CentDbContext>().UseSqlServer(
             "Server=offline.invalid;Database=NeverConnect;Integrated Security=true;TrustServerCertificate=true",
             sql => sql.MigrationsHistoryTable("cent_migrations_history")).Options);
-        var migrations = db.Database.GetMigrations().ToArray();
-        Assert.Equal(24, migrations.Length);
-        Assert.Equal("20261206130627_SingleActiveDiagnosticExam", migrations[^1]);
+        Assert.Contains("20261209091233_DiscountCodes", db.Database.GetMigrations());
         Assert.False(db.GetService<IMigrator>().HasPendingModelChanges());
         var script = db.GetService<IMigrator>().GenerateScript(options: MigrationsSqlGenerationOptions.Idempotent);
         foreach (Match table in Regex.Matches(script, @"(?:CREATE TABLE|ALTER TABLE|INSERT INTO|UPDATE|DELETE FROM|DROP TABLE) (?:\[dbo\]\.)?\[([^\]]+)\]"))
@@ -44,21 +42,23 @@ public sealed class ProductionPrerequisiteTests
         Assert.Contains("CREATE TABLE [cent_package_exam_attempts]", script);
         Assert.Contains("CREATE TABLE [cent_exam_version_questions]", script);
         Assert.Contains("ALTER TABLE [cent_exam_versions] ADD [Title]", script);
-        var schemaStep = db.GetService<IMigrator>().GenerateScript(migrations[^6], migrations[^5]);
+        var schemaStep = db.GetService<IMigrator>().GenerateScript("20261205140100_SimulatorPackageAttempts", "20261206115430_ExamVersionQuestionLinks");
         Assert.DoesNotContain("UPDATE ", schemaStep);
         Assert.DoesNotContain("DELETE ", schemaStep.Replace("ON DELETE CASCADE", ""));
-        var backfillStep = db.GetService<IMigrator>().GenerateScript(migrations[^5], migrations[^4]);
+        var backfillStep = db.GetService<IMigrator>().GenerateScript("20261206115430_ExamVersionQuestionLinks", "20261206121000_BackfillExamVersionQuestionLinks");
         Assert.Contains("INSERT INTO dbo.cent_exam_version_questions", backfillStep);
         Assert.Contains("''$.questionIds'', NULL", backfillStep);
         Assert.True(backfillStep.IndexOf("INSERT INTO dbo.cent_exam_version_questions", StringComparison.Ordinal) <
             backfillStep.IndexOf("''$.questionIds'', NULL", StringComparison.Ordinal));
-        var sectionSchema = db.GetService<IMigrator>().GenerateScript(migrations[^4], migrations[^3]);
+        var sectionSchema = db.GetService<IMigrator>().GenerateScript("20261206121000_BackfillExamVersionQuestionLinks", "20261206121107_ExamVersionSections");
         Assert.Contains("CREATE TABLE [cent_exam_version_sections]", sectionSchema);
         Assert.DoesNotContain("UPDATE ", sectionSchema);
-        var sectionBackfill = db.GetService<IMigrator>().GenerateScript(migrations[^3], migrations[^2]);
+        var sectionBackfill = db.GetService<IMigrator>().GenerateScript("20261206121107_ExamVersionSections", "20261206124000_BackfillExamVersionSections");
         Assert.Contains("INSERT INTO dbo.cent_exam_version_sections", sectionBackfill);
         Assert.Contains("JSON_MODIFY(v.DefinitionJson, ''$.template'', NULL)", sectionBackfill);
         Assert.Contains("CREATE UNIQUE INDEX [UX_cent_exam_versions_active_diagnostic]", script);
+        Assert.Contains("CREATE TABLE [cent_discount_codes]", script);
+        Assert.Contains("CREATE UNIQUE INDEX [IX_cent_orders_DiscountCodeId_UserId]", script);
         Assert.Contains("ALTER TABLE [cent_subject_access] ALTER COLUMN [ExpiresAt] datetimeoffset NULL", script);
         Assert.Contains("'SUBJECT'", script);
         Assert.Contains("''EXAM_ATTEMPT''", script);

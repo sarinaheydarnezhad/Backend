@@ -53,8 +53,7 @@ public sealed partial class CentSmsAuth
     {
         var user = await db.Users.SingleAsync(u => u.Id == userId, ct);
         user.PasswordHash = PasswordHasher.HashPassword(user, password);
-        await db.Sessions.Where(s => s.UserId == userId && s.RevokedAt == null)
-            .ExecuteUpdateAsync(update => update.SetProperty(s => s.RevokedAt, now), ct);
+        await CentAuthEndpoints.RevokeSessions(userId, now, db, ct);
         await db.SaveChangesAsync(ct);
     }
 
