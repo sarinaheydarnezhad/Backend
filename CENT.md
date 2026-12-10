@@ -74,7 +74,18 @@ Cent__MaxContentStorageBytes=536870912
 
 `AllowedOrigins` is an origin without a path. `ClientBaseUrl` includes the frontend's base path. `PublicApiBaseUrl` is the API root, without `/api/cent/v1`. Checkout callbacks are fixed by server configuration, never supplied by the browser.
 
-For local tests only, set `ASPNETCORE_ENVIRONMENT=Development` and `Cent__Payments__AllowDevelopmentMock=true`. This cannot enable mock payments in Production. Live payments require a merchant ID, HTTPS URLs, `Sandbox=false`, and an actual sandbox verification before launch. Pending orders retain their original gateway environment. Payment verification uses the stored amount in rials. Codes 100 and 101 are accepted; successful payment state and exactly one access grant commit in one transaction. Subscription renewals are serialized per Cent user.
+For live Zibal checkout on Itatest, first publish the storefront with `/checkout/zibal-callback` and deploy the API with `/api/cent/v1/payments/zibal/callback`. Configure the Zibal gateway for `itatest.ir`. Add the gateway's Merchant ID to the private Liara environment and select Zibal for new orders only after both routes are live.
+
+```text
+Cent__ClientBaseUrl=https://itatest.ir
+Cent__PublicApiBaseUrl=https://lerona-app.com
+Cent__Payments__Zibal__MerchantId=<live Zibal Merchant ID>
+Cent__Payments__Provider=Zibal
+```
+
+The storefront sends its origin to Zibal and forwards the return to Liara. The API validates the order and amount in rials and commits payment and access together. The Zibal limits are 1,000 to 4,000,000,000 rials, subject to the live gateway's configured limit. Keep the corresponding merchant settings for pending legacy orders and, if switching providers, for any outstanding Zibal orders. The Zibal adapter uses existing order fields and requires no additional database migration.
+
+To test the Zibal sandbox in Cent.Preview, set `Cent__Payments__Provider=Zibal`, `Cent__Payments__Zibal__UseSandbox=true` and `Cent__Payments__AllowDevelopmentMock=false`. Zibal's public test merchant is available only in Development. For offline mock checkout, use Development with `Cent__Payments__AllowDevelopmentMock=true`. The legacy Zarinpal `Sandbox` flag continues to apply to Zarinpal.
 
 The content budget defaults to 512 MB of compressed image data. Concurrent uploads can temporarily exceed that admission check by at most the in-flight page bodies; leave resource headroom. Database/index/log overhead is additional. Check actual SQL storage and hosting capacity before increasing this limit.
 

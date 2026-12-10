@@ -159,7 +159,7 @@ public sealed class CentSubjectCommerce(CentDbContext db, CentGateway gateway)
                     CentModule.Check(current == discount, "مبلغ تخفیف تغییر کرده است. کد را دوباره اعمال کنید.", 409, "discount_changed");
                 }
                 var provider = q.PayableRial == 0 ? CentGateway.NoPaymentProvider : gateway.Provider;
-                gateway.CheckReady(provider);
+                gateway.CheckReady(provider, q.PayableRial);
                 order = new CentOrder { UserId = owner, ProductId = q.Lines[0].ProductId, RequestId = requestId,
                     Kind = "SUBJECT_ORDER", Title = title.Length <= 200 ? title : title[..199] + "…", AmountRial = q.PayableRial,
                     Provider = provider, DiscountCodeId = q.CodeDiscount?.Id };
@@ -187,7 +187,7 @@ public sealed class CentSubjectCommerce(CentDbContext db, CentGateway gateway)
                 return new { order.Id, order.Status, order.AmountRial, order.Provider, redirectUrl = gateway.OrderResultUrl(order) };
             }
             if (order.Authority is null && order.Status == "PENDING") {
-                gateway.CheckReady(order.Provider);
+                gateway.CheckReady(order.Provider, order.AmountRial);
                 CentModule.Check(companion.InitiationState == "NOT_STARTED", "نتیجه اتصال قبلی به درگاه مشخص نیست؛ این سفارش نیاز به بررسی پشتیبانی دارد.", 409, "initiation_uncertain");
                 companion.InitiationState = "REQUESTING";
                 await db.SaveChangesAsync(ct);

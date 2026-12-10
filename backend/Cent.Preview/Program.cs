@@ -18,7 +18,7 @@ if (!builder.Environment.IsDevelopment())
 builder.WebHost.UseUrls(builder.Configuration["urls"] ?? "http://127.0.0.1:5108");
 builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?> {
     ["Cent:Enabled"] = "true",
-    ["Cent:Payments:AllowDevelopmentMock"] = "true",
+    ["Cent:Payments:AllowDevelopmentMock"] = builder.Configuration["Cent:Payments:AllowDevelopmentMock"] ?? "true",
     ["Cent:ClientBaseUrl"] = builder.Configuration["Cent:ClientBaseUrl"] ?? "http://localhost:5173/cent-s",
     ["Cent:PublicApiBaseUrl"] = builder.Configuration["Cent:PublicApiBaseUrl"] ?? "http://127.0.0.1:5108"
 });
@@ -328,8 +328,9 @@ using (var scope = app.Services.CreateScope()) {
         await db.SaveChangesAsync();
     }
     if (builder.Configuration.GetValue<bool>("sandbox-subject-offers")) {
-        if (isolatedPath is null || !scope.ServiceProvider.GetRequiredService<CentGateway>().IsMock)
-            throw new InvalidOperationException("Sandbox offers require a new disposable database and the development fake gateway.");
+        var provider = scope.ServiceProvider.GetRequiredService<CentGateway>().Provider;
+        if (isolatedPath is null || provider is not ("MOCK" or CentGateway.ZibalSandboxProvider))
+            throw new InvalidOperationException("Sandbox offers require a new disposable database and a test payment gateway.");
         foreach (var offer in await db.Set<CentSubjectOffer>().ToListAsync()) {
             if (offer.PlansJson == "[]") offer.PlansJson = """[{"months":12,"priceRial":4900000,"salePriceRial":null}]""";
             offer.Available = true; offer.ReviewedAt = DateTimeOffset.UtcNow;

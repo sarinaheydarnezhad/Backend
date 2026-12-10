@@ -12,12 +12,21 @@ namespace Cent.Module;
 
 public sealed class CentGateway(HttpClient http, IConfiguration config, IHostEnvironment environment)
 {
+    public const string ZibalProvider = "ZIBAL";
+    public const string ZibalSandboxProvider = "ZIBAL_SANDBOX";
+    public const string NoPaymentProvider = "NO_PAYMENT";
     public bool IsMock => environment.IsDevelopment() && config.GetValue<bool>("Cent:Payments:AllowDevelopmentMock");
     public bool Sandbox => config.GetValue("Cent:Payments:Sandbox", true);
-    public const string NoPaymentProvider = "NO_PAYMENT";
-    public string Provider => IsMock ? "MOCK" : string.IsNullOrWhiteSpace(config["Cent:Payments:MerchantId"])
-        ? NoPaymentProvider : Sandbox ? "SANDBOX" : "ZARINPAL";
-    public string Mode => Provider == "MOCK" ? "DEVELOPMENT_MOCK" : Provider == "ZARINPAL" ? "LIVE" : Provider;
+    public string Provider => IsMock ? "MOCK" :
+        string.Equals(config["Cent:Payments:Provider"], "Zibal", StringComparison.OrdinalIgnoreCase)
+            ? config.GetValue<bool>("Cent:Payments:Zibal:UseSandbox") ? ZibalSandboxProvider : ZibalProvider
+            : string.IsNullOrWhiteSpace(config["Cent:Payments:MerchantId"]) ? NoPaymentProvider : Sandbox ? "SANDBOX" : "ZARINPAL";
+    public string Mode => Provider switch {
+        "MOCK" => "DEVELOPMENT_MOCK",
+        ZibalProvider or "ZARINPAL" => "LIVE",
+        _ => Provider
+    };
+    internal static bool IsZibal(string provider) => provider is ZibalProvider or ZibalSandboxProvider;
     public string OrderResultUrl(CentOrder order) => order.Provider == NoPaymentProvider
         ? "/cent-s/checkout/success?order=" + order.Id : ResultUrl(order.Id);
     public string ResultUrl(Guid orderId) => BaseUrl("Cent:ClientBaseUrl") + "/checkout/success?order=" + orderId;
@@ -27,7 +36,9 @@ public sealed class CentGateway(HttpClient http, IConfiguration config, IHostEnv
         "ZARINPAL" => "https://payment.zarinpal.com",
         _ => throw new CentException(409, "invalid_payment_provider", "نوع درگاه سفارش معتبر نیست.")
     };
-    public string CheckoutUrl(CentOrder order) => OrderHost(order) + "/pg/StartPay/" + Uri.EscapeDataString(order.Authority!);
+    public string CheckoutUrl(CentOrder order) => IsZibal(order.Provider)
+        ? CentZibalGateway.StartUrl(order.Authority)
+        : OrderHost(order) + "/pg/StartPay/" + Uri.EscapeDataString(order.Authority!);
     private string BaseUrl(string key)
     {
         var value = config[key]?.TrimEnd('/') ?? "";
@@ -38,7 +49,12 @@ public sealed class CentGateway(HttpClient http, IConfiguration config, IHostEnv
     }
     private void RequireConfigured(string provider)
     {
-        _ = BaseUrl("Cent:ClientBaseUrl"); _ = BaseUrl("Cent:PublicApiBaseUrl");
+        _ = BaseUrl("Cent:ClientBaseUrl");
+        if (IsZibal(provider)) {
+            _ = ZibalMerchant(provider);
+            return;
+        }
+        _ = BaseUrl("Cent:PublicApiBaseUrl");
         if (provider == "MOCK") {
             CentModule.Check(IsMock, "پرداخت آزمایشی در این محیط قابل تأیید نیست.", 403, "mock_payment_disabled");
         } else {
@@ -47,13 +63,23 @@ public sealed class CentGateway(HttpClient http, IConfiguration config, IHostEnv
                 "درگاه پرداخت هنوز فعال نشده است.", 503, "payments_not_configured");
         }
     }
-    public void CheckReady(string? provider = null)
+    private string ZibalMerchant(string provider)
     {
-        provider ??= Provider;
-        if (provider != NoPaymentProvider) RequireConfigured(provider);
+        if (provider == ZibalSandboxProvider && environment.IsDevelopment()) return CentZibalGateway.SandboxMerchant;
+        var merchant = config["Cent:Payments:Zibal:MerchantId"]?.Trim() ?? "";
+        CentModule.Check(provider == ZibalProvider && merchant.Length > 0 &&
+            !string.Equals(merchant, CentZibalGateway.SandboxMerchant, StringComparison.OrdinalIgnoreCase),
+            "درگاه پرداخت زیبال هنوز فعال نشده است.", 503, "payments_not_configured");
+        return merchant;
     }
 
-    private static CentException InvalidResponse() => new(502, "gateway_invalid_response", "پاسخ درگاه معتبر نیست. دوباره وضعیت سفارش را بررسی کنید.");
+    public void CheckReady(string provider, long amountRial)
+    {
+        if (provider != NoPaymentProvider) RequireConfigured(provider);
+        if (IsZibal(provider)) CentZibalGateway.CheckAmount(amountRial);
+    }
+
+    internal static CentException InvalidResponse() => new(502, "gateway_invalid_response", "پاسخ درگاه معتبر نیست. دوباره وضعیت سفارش را بررسی کنید.");
     private static bool TryCode(JsonElement payload, string property, out JsonElement data, out int code)
     {
         data = default; code = 0;
@@ -61,7 +87,7 @@ public sealed class CentGateway(HttpClient http, IConfiguration config, IHostEnv
             data.ValueKind == JsonValueKind.Object && data.TryGetProperty("code", out var value) &&
             value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out code);
     }
-    private static async Task<JsonElement> ReadResponse(HttpResponseMessage response, CancellationToken ct)
+    internal static async Task<JsonElement> ReadResponse(HttpResponseMessage response, CancellationToken ct)
     {
         response.EnsureSuccessStatusCode();
         try { return await response.Content.ReadFromJsonAsync<JsonElement>(ct); }
@@ -72,6 +98,8 @@ public sealed class CentGateway(HttpClient http, IConfiguration config, IHostEnv
     {
         RequireConfigured(order.Provider);
         if (order.Provider == "MOCK") return "CENT-DEV-" + order.Id.ToString("N");
+        if (IsZibal(order.Provider)) return await new CentZibalGateway(http, ZibalMerchant(order.Provider))
+            .Request(order, BaseUrl("Cent:ClientBaseUrl") + "/checkout/zibal-callback", ct);
         using var response = await http.PostAsJsonAsync(OrderHost(order) + "/pg/v4/payment/request.json", new {
             merchant_id = config["Cent:Payments:MerchantId"], amount = order.AmountRial, currency = "IRR",
             description = order.Title, callback_url = BaseUrl("Cent:PublicApiBaseUrl") + "/api/cent/v1/payments/callback",
@@ -90,26 +118,27 @@ public sealed class CentGateway(HttpClient http, IConfiguration config, IHostEnv
         return authority;
     }
 
-    public async Task<(int Code, string? Reference)> Verify(CentOrder order, CancellationToken ct)
+    public async Task<CentPaymentVerification> Verify(CentOrder order, CancellationToken ct)
     {
         RequireConfigured(order.Provider);
         if (order.Provider == "MOCK") {
-            return (100, "DEV-" + order.Id.ToString("N"));
+            return new(100, "DEV-" + order.Id.ToString("N"));
         }
+        if (IsZibal(order.Provider)) return await new CentZibalGateway(http, ZibalMerchant(order.Provider)).Verify(order, ct);
         using var response = await http.PostAsJsonAsync(OrderHost(order) + "/pg/v4/payment/verify.json", new {
             merchant_id = config["Cent:Payments:MerchantId"], amount = order.AmountRial, authority = order.Authority
         }, ct);
         var payload = await ReadResponse(response, ct);
         if (!TryCode(payload, "data", out var data, out var code)) {
-            if (TryCode(payload, "errors", out _, out var errorCode) && errorCode < 0) return (errorCode, null);
+            if (TryCode(payload, "errors", out _, out var errorCode) && errorCode < 0) return new(errorCode, null);
             throw InvalidResponse();
         }
-        if (code is not (100 or 101)) return (code, null);
+        if (code is not (100 or 101)) return new(code, null);
         if (!data.TryGetProperty("ref_id", out var referenceValue)) throw InvalidResponse();
         // Zarinpal's reference is a positive numeric identifier, never an arbitrary JSON object.
         var reference = referenceValue.ValueKind is JsonValueKind.Number or JsonValueKind.String ? referenceValue.ToString() : "";
         if (reference.Length is < 1 or > 100 || !reference.All(char.IsAsciiDigit) || !reference.Any(c => c != '0')) throw InvalidResponse();
-        return (code, reference);
+        return new(code, reference);
     }
 }
 
@@ -147,7 +176,7 @@ public sealed class CentPayments(CentDbContext db, CentGateway gateway)
                         "مبلغ سفارش تغییر کرده است. کد را دوباره اعمال کنید.", 409, "discount_changed");
                 }
                 var provider = amount == 0 ? CentGateway.NoPaymentProvider : gateway.Provider;
-                gateway.CheckReady(provider);
+                gateway.CheckReady(provider, amount);
                 available = new CentOrder { UserId = userId, ProductId = product.Id, RequestId = Guid.NewGuid(),
                     Title = product.Title, Kind = product.Kind, AmountRial = amount,
                     Provider = provider, DiscountCodeId = input?.DiscountId };
@@ -161,7 +190,7 @@ public sealed class CentPayments(CentDbContext db, CentGateway gateway)
             await transaction.CommitAsync(ct);
         }
         if (order.Status == "PAID") return new { order.Id, redirectUrl = gateway.OrderResultUrl(order), order.Status, order.AmountRial, order.Provider };
-        gateway.CheckReady(order.Provider);
+        gateway.CheckReady(order.Provider, order.AmountRial);
         // The same database lock used by completion also serializes authority creation across host instances.
         // Keep the snapshot persisted if the provider fails; retry with the same RequestId.
         await using (var transaction = await db.Database.BeginTransactionAsync(ct)) {
@@ -197,8 +226,12 @@ public sealed class CentPayments(CentDbContext db, CentGateway gateway)
         }
         var verified = await gateway.Verify(order, ct);
         db.PaymentEvents.Add(new CentPaymentEvent { OrderId = order.Id, Action = "VERIFY", Code = verified.Code });
-        if (verified.Code is not (100 or 101) || string.IsNullOrWhiteSpace(verified.Reference) || verified.Reference == "0") {
-            if (order.Kind is "SUBJECT_ORDER" or Exams.CentAdminExamDrafts.PaidKind)
+        if (verified.Reference is null) {
+            if (CentGateway.IsZibal(order.Provider)) {
+                if (verified.TerminalStatus is { } status)
+                    await db.Orders.Where(o => o.Id == order.Id && o.Status == "PENDING")
+                        .ExecuteUpdateAsync(s => s.SetProperty(o => o.Status, status), ct);
+            } else if (order.Kind is "SUBJECT_ORDER" or Exams.CentAdminExamDrafts.PaidKind)
                 await db.Orders.Where(o => o.Id == order.Id && o.Status != "PAID" &&
                     (order.Kind == "SUBJECT_ORDER" || o.Status == "PENDING"))
                     .ExecuteUpdateAsync(s => s.SetProperty(o => o.Status, "FAILED"), ct);
@@ -259,7 +292,8 @@ public static class CentCommerceEndpoints
         group.MapGet("/payments/callback", async (HttpContext http, CentDbContext db, CentPayments service, CentGateway gateway, CancellationToken ct) => {
             var authority = http.Request.Query["Authority"].ToString();
             CentModule.Check(authority.Length is > 0 and <= 100, "شناسه پرداخت معتبر نیست.");
-            var order = await db.Orders.AsNoTracking().SingleOrDefaultAsync(o => o.Authority == authority, ct);
+            var order = await db.Orders.AsNoTracking().SingleOrDefaultAsync(o => o.Authority == authority &&
+                (o.Provider == "SANDBOX" || o.Provider == "ZARINPAL" || o.Provider == "MOCK"), ct);
             CentModule.Check(order is not null, "سفارش پیدا نشد.", 404);
             var status = http.Request.Query["Status"].ToString();
             if (status == "OK") await service.Confirm(order!.Id, ct);
@@ -267,6 +301,19 @@ public static class CentCommerceEndpoints
                 await db.Orders.Where(o => o.Id == order.Id && o.Status == "PENDING")
                     .ExecuteUpdateAsync(s => s.SetProperty(o => o.Status, "CANCELLED"), ct);
             return Results.Redirect(gateway.ResultUrl(order!.Id));
+        });
+        group.MapGet("/payments/zibal/callback", async (Guid orderId, string trackId, CentDbContext db,
+            CentPayments service, CentGateway gateway, CancellationToken ct) => {
+            CentModule.Check(CentZibalGateway.TryTrackId(trackId, out _), "شناسه پرداخت معتبر نیست.");
+            var order = await db.Orders.AsNoTracking().SingleOrDefaultAsync(o => o.Id == orderId && o.Authority == trackId &&
+                (o.Provider == CentGateway.ZibalProvider || o.Provider == CentGateway.ZibalSandboxProvider), ct);
+            CentModule.Check(order is not null, "سفارش پیدا نشد.", 404);
+            try { await service.Confirm(orderId, ct); }
+            catch (Exception e) when (!ct.IsCancellationRequested && (e is HttpRequestException or TaskCanceledException ||
+                e is CentException { Status: >= 500 })) {
+                // The receipt can retry verification when the gateway is reachable again.
+            }
+            return Results.Redirect(gateway.ResultUrl(orderId));
         });
     }
 }
