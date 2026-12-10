@@ -160,6 +160,7 @@ public sealed class CentQuestion
     public Guid Id { get; set; } = Guid.NewGuid();
     public string Subject { get; set; } = "";
     public Guid? TopicId { get; set; }
+    public Guid? ChapterId { get; set; }
     public Guid? SourceSectionId { get; set; }
     public Guid? SourceExerciseId { get; set; }
     public string? ImportKey { get; set; }

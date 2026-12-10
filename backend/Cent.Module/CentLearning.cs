@@ -19,10 +19,13 @@ public sealed class CentLearning(CentDbContext db)
             join a in db.Attempts.AsNoTracking() on q.AttemptId equals a.Id
             where a.UserId == userId && a.Kind == "practice" && a.SubmittedAt != null && q.Answer != null
             select q.SnapshotJson).ToListAsync(ct);
-        var practicedTopics = snapshots.Select(s => JsonSerializer.Deserialize<QuestionSnapshot>(s, CentPractice.Json)!)
-            .Where(q => q.TopicId != null).Select(q => q.TopicId!.Value).Distinct().ToArray();
-        return await db.Topics.AsNoTracking().Where(t => practicedTopics.Contains(t.Id))
+        var issued = snapshots.Select(s => JsonSerializer.Deserialize<QuestionSnapshot>(s, CentPractice.Json)!)
+            .ToArray();
+        var directChapters = issued.Where(q => q.ChapterId != null).Select(q => q.ChapterId!.Value);
+        var practicedTopics = issued.Where(q => q.TopicId != null).Select(q => q.TopicId!.Value).Distinct().ToArray();
+        var linkedChapters = await db.Topics.AsNoTracking().Where(t => practicedTopics.Contains(t.Id))
             .Select(t => t.ChapterId).Distinct().ToArrayAsync(ct);
+        return linkedChapters.Union(directChapters).ToArray();
     }
     // The latest answer to each distinct question counts once. Repetition cannot increase evidence.
     // Submitted practice and assessment answers both contribute to provisional progress.
@@ -85,7 +88,9 @@ public static class CentLearningEndpoints
                 .Where(t => !db.CurriculumImports.Any(i => i.PackageHash == CentReviewedContent.Hash) || !CentReviewedContent.Content.ArchivedTopicIds.Contains(t.Id))
                 .OrderBy(t => t.SortOrder).ThenBy(t => t.Id).Select(t => new { t.Id, t.CourseCode, t.Title }).ToArrayAsync(ct) : null
         }));
-        group.MapGet("/curriculum", async (CentDbContext db, CancellationToken ct) => Results.Ok(new {
+        group.MapGet("/curriculum", async (CentDbContext db, CancellationToken ct) => {
+            var practiceIds = await CentPracticeBank.AvailableIds(db, ct);
+            return Results.Ok(new {
             syllabusRevisionId = await db.CurriculumRevisions.AsNoTracking()
                 .Where(r => r.Id == CurriculumReleases.BundledReleaseId).Select(r => r.SyllabusRevisionId).SingleOrDefaultAsync(ct),
             courses = await db.Courses.AsNoTracking().Where(c => c.Active).OrderBy(c => c.SortOrder).ThenBy(c => c.Code).Select(c => new {
@@ -94,10 +99,14 @@ public static class CentLearningEndpoints
                     where t.Id == c.TrainingId && t.Published select s.FileName).FirstOrDefault(),
                 supportsLegacyAssessment = db.Questions.Any(q => q.Active && q.Subject == c.Code && (q.Kind == "both" || q.Kind == "diagnostic" || q.Kind == "simulator"))
             }).ToListAsync(ct),
-            chapters = await db.Chapters.AsNoTracking().Where(c => !db.CurriculumImports.Any(i => i.PackageHash == CentReviewedContent.Hash) || !CentReviewedContent.Content.ArchivedChapterIds.Contains(c.Id)).OrderBy(c => c.SortOrder).ToListAsync(ct),
+            chapters = await db.Chapters.AsNoTracking().Where(c => !db.CurriculumImports.Any(i => i.PackageHash == CentReviewedContent.Hash) || !CentReviewedContent.Content.ArchivedChapterIds.Contains(c.Id)).OrderBy(c => c.SortOrder).Select(c => new { c.Id, c.ImportKey, c.CourseCode, c.SourceId, c.Title, c.SortOrder,
+                practiceOnly = c.ImportKey.StartsWith("practice-workbook:"),
+                questionCount = db.Questions.Count(q => practiceIds.Contains(q.Id) && q.Subject == c.CourseCode &&
+                    (q.ChapterId == c.Id || db.Topics.Any(t => t.Id == q.TopicId && t.ChapterId == c.Id && t.CourseCode == c.CourseCode))) }).ToListAsync(ct),
             topics = await db.Topics.AsNoTracking().Where(t => !db.CurriculumImports.Any(i => i.PackageHash == CentReviewedContent.Hash) || !CentReviewedContent.Content.ArchivedTopicIds.Contains(t.Id)).OrderBy(t => t.SortOrder).Select(t => new { t.Id, t.ChapterId, t.CourseCode, t.Title, t.EnglishTitle,
-                contentContract = db.Questions.Any(q => q.Active && q.TopicId == t.Id && q.Kind == "practice") ? "passage-v1" : null,
-                questionCount = db.Questions.Count(q => q.Active && q.TopicId == t.Id) }).ToListAsync(ct),
+                practiceOnly = t.ImportKey.StartsWith("practice-workbook:"),
+                contentContract = db.Questions.Any(q => practiceIds.Contains(q.Id) && q.Subject == t.CourseCode && q.TopicId == t.Id) ? "passage-v1" : null,
+                questionCount = db.Questions.Count(q => practiceIds.Contains(q.Id) && q.Subject == t.CourseCode && q.TopicId == t.Id) }).ToListAsync(ct),
             documents = await (from d in db.Documents.AsNoTracking()
                 join course in db.Courses on (Guid?)d.TrainingId equals course.TrainingId
                 where d.Published && course.Active && (d.SourceId == null ||
@@ -105,7 +114,7 @@ public static class CentLearningEndpoints
                      (!db.CurriculumImports.Any(i => i.PackageHash == CentReviewedContent.Hash) || !CentReviewedContent.Content.ArchivedSourceIds.Contains(d.SourceId.Value))))
                 orderby d.SortOrder, d.Id
                 select new { d.Id, d.TrainingId, d.SourceId, CourseCode = course.Code, d.Title, d.PageCount, d.SortOrder }).ToListAsync(ct)
-        })); // Public outlines expose metadata; source text still requires purchased access.
+        }); }); // Public outlines expose metadata; source text still requires purchased access.
         group.MapGet("/me/mastery", async (ClaimsPrincipal p, CentLearning service, CancellationToken ct, string? syllabusRevisionId) => Results.Ok(await service.Mastery(p.UserId(), ct, syllabusRevisionId)))
             .RequireAuthorization("CentUser");
         group.MapGet("/me/chapter-practice", async (ClaimsPrincipal p, CentLearning service, CancellationToken ct) =>

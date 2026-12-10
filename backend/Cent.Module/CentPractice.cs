@@ -8,8 +8,8 @@ using Cent.Module.Curriculum;
 
 namespace Cent.Module;
 
-public sealed record QuestionInput(string Subject, string? Topic, string Difficulty, string Text, string[] Options, int CorrectAnswer, string Explanation, string Kind, bool Active, Guid? TopicId = null, QuestionImageInput? Image = null);
-public sealed record QuestionSnapshot(Guid Id, string Subject, string Topic, string Difficulty, string Text, string[] Options, int CorrectAnswer, string Explanation, Guid? TopicId = null, Guid? SourceSectionId = null, string? FigureSvg = null, string? PassageId = null, string? ContentReleaseId = null, string? PassageText = null, string? ImageFile = null);
+public sealed record QuestionInput(string Subject, string? Topic, string Difficulty, string Text, string[] Options, int CorrectAnswer, string Explanation, string Kind, bool Active, Guid? TopicId = null, QuestionImageInput? Image = null, Guid? ChapterId = null);
+public sealed record QuestionSnapshot(Guid Id, string Subject, string Topic, string Difficulty, string Text, string[] Options, int CorrectAnswer, string Explanation, Guid? TopicId = null, Guid? SourceSectionId = null, string? FigureSvg = null, string? PassageId = null, string? ContentReleaseId = null, string? PassageText = null, string? ImageFile = null, Guid? ChapterId = null);
 public sealed class CentPractice(CentDbContext db, CentAccess access)
 {
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
@@ -24,7 +24,7 @@ public sealed class CentPractice(CentDbContext db, CentAccess access)
         var selectedCourses = courses is { Length: > 0 } ? courses.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray()
             : course is null ? [] : new[] { course };
         if (chapterId is not null) {
-            CentModule.Check(kind == "practice" && course != null && topicId == null, "انتخاب فصل فقط برای تمرین یک درس معتبر است.");
+            CentModule.Check(kind == "practice" && course != null, "انتخاب فصل فقط برای تمرین یک درس معتبر است.");
             CentModule.Check(await db.Chapters.AnyAsync(c => c.Id == chapterId && c.CourseCode == course, ct), "فصل معتبر نیست.");
             var training = await db.Courses.Where(c => c.Code == course && c.Active).Select(c => c.TrainingId).SingleOrDefaultAsync(ct);
             CentModule.Check(training is {} id && await access.CanRead(userId, id, ct), "برای تمرین این درس دسترسی فعال لازم است.", 403, "access_required");
@@ -34,8 +34,8 @@ public sealed class CentPractice(CentDbContext db, CentAccess access)
 
         CentModule.Check(topicIds is not { Length: > 0 }, "برای تمرین یک مبحث انتخاب کنید.");
         if (topicId is not null)
-            CentModule.Check(await db.Topics.AnyAsync(t => t.Id == topicId && (course == null || t.CourseCode == course), ct), "موضوع معتبر نیست.");
-        var assessmentMode = chapterId is {} chapter ? "chapter:" + chapter : topicId?.ToString() ?? "overview";
+            CentModule.Check(await db.Topics.AnyAsync(t => t.Id == topicId && (course == null || t.CourseCode == course) && (chapterId == null || t.ChapterId == chapterId), ct), "موضوع معتبر نیست.");
+        var assessmentMode = topicId?.ToString() ?? (chapterId is {} chapter ? "chapter:" + chapter : "overview");
         var courseCodes = JsonSerializer.Serialize(selectedCourses);
         if (kind == "simulator") CentModule.Check(await access.HasSubscription(userId, ct), "برای شبیه‌ساز اشتراک فعال لازم است.", 403);
         var attempt = await db.Attempts.SingleOrDefaultAsync(a => a.UserId == userId && a.RequestId == requestId, ct);
@@ -51,7 +51,7 @@ public sealed class CentPractice(CentDbContext db, CentAccess access)
             CentModule.Check(await db.Attempts.CountAsync(a => a.UserId == userId && a.CreatedAt > day, ct) < 20, "سقف روزانه آزمون‌ها تکمیل شده است.", 429);
             var candidates = await db.Questions.AsNoTracking().Where(q => q.Active && (q.Kind == kind || q.Kind == "both") &&
                 (course == null || q.Subject == course) && (topicId == null || q.TopicId == topicId) &&
-                (chapterId == null || db.Topics.Any(t => t.Id == q.TopicId && t.ChapterId == chapterId && t.CourseCode == course)) &&
+                (chapterId == null || q.ChapterId == chapterId || db.Topics.Any(t => t.Id == q.TopicId && t.ChapterId == chapterId && t.CourseCode == course)) &&
                 db.Courses.Any(c => c.Code == q.Subject && c.Active)).ToListAsync(ct);
             var images = candidates.Where(q => q.ImageFile is not null).ToDictionary(q => q.Id, q => q.ImageFile);
             CurriculumRelease? release = null;
@@ -66,9 +66,8 @@ public sealed class CentPractice(CentDbContext db, CentAccess access)
                     .ToDictionary(q => CurriculumIdentity.Id("question:" + q.Key));
                 var reviewed = await CentReviewedContent.Imported(db, ct);
                 var canonical = CentReviewedContent.Content.QuestionBank.ToDictionary(q => q.Id);
-                candidates = candidates.Where(q => frozen.TryGetValue(q.Id, out var f) && q.Subject == f.Course &&
-                    q.TopicId == CurriculumIdentity.Id("topic:" + f.TopicKey) || reviewed && canonical.TryGetValue(q.Id, out var current) && current.Kind != "package-only" ||
-                    q.Kind == "practice" && q.ImportKey is null && q.Origin == "manual" && q.TopicId is not null).Select(q => {
+                var available = (await CentPracticeBank.AvailableIds(db, ct)).ToHashSet();
+                candidates = candidates.Where(q => available.Contains(q.Id)).Select(q => {
                     if (reviewed && canonical.TryGetValue(q.Id, out var current)) return current;
                     // Administrator-published, topic-linked additions are independent of
                     // bundled releases. AttemptQuestions freezes their issued content.
@@ -88,7 +87,7 @@ public sealed class CentPractice(CentDbContext db, CentAccess access)
             }
             // Round-robin across subjects and topics; randomize within each skill and vary difficulty.
             var variantSeen = new HashSet<int>();
-            candidates = candidates.Where(q => {
+            candidates = candidates.DistinctBy(q => q.Id).Where(q => {
                 var group = Array.FindIndex(CentReviewedContent.Content.VariantGroups, g => g.Contains(q.Id));
                 return group < 0 || variantSeen.Add(group);
             }).ToList();
@@ -100,7 +99,8 @@ public sealed class CentPractice(CentDbContext db, CentAccess access)
             var selectionLimit = versioned ? candidates.Count : 20;
             while (questions.Count < selectionLimit && groups.Any(g => g.Count > 0))
                 foreach (var g in groups) if (g.Count > 0 && questions.Count < selectionLimit) questions.Add(g.Dequeue());
-            var selection = CurriculumReleases.SelectPractice(questions.ToArray(), release);
+            var selection = CurriculumReleases.SelectPractice(questions.ToArray(), release,
+                versioned && (chapterId != null || topicId != null) ? questions.Count : 20);
             questions = selection.Questions.ToList();
             CentModule.Check(questions.Count > 0, "سؤالات این آزمون هنوز منتشر نشده‌اند.", 409, "exam_not_ready");
             attempt = new CentAttempt { UserId = userId, Kind = kind, RequestId = requestId,
@@ -113,7 +113,7 @@ public sealed class CentPractice(CentDbContext db, CentAccess access)
                 var q = questions[i];
                 var snapshot = new QuestionSnapshot(q.Id, q.Subject, q.Topic, q.Difficulty, q.Text,
                     JsonSerializer.Deserialize<string[]>(q.OptionsJson)!, q.CorrectAnswer, q.Explanation, q.TopicId, q.SourceSectionId, q.FigureSvg,
-                    selection.PassageIds.GetValueOrDefault(q.Id), release?.Id, ImageFile: images.GetValueOrDefault(q.Id));
+                    selection.PassageIds.GetValueOrDefault(q.Id), release?.Id, ImageFile: images.GetValueOrDefault(q.Id), ChapterId: q.ChapterId);
                 db.AttemptQuestions.Add(new CentAttemptQuestion { AttemptId = attempt.Id, Position = i, QuestionId = q.Id,
                     SnapshotJson = JsonSerializer.Serialize(snapshot, Json) });
             }
@@ -307,11 +307,14 @@ public static class CentPracticeEndpoints
             if (row is null) { row = new CentQuestion { Id = id }; db.Questions.Add(row); }
             var topic = input.Topic?.Trim() ?? "";
             if (input.TopicId is { } topicId) {
-                var linked = await db.Topics.AsNoTracking().SingleOrDefaultAsync(t => t.Id == topicId && t.CourseCode == subject, ct);
+                var linked = await db.Topics.AsNoTracking().SingleOrDefaultAsync(t => t.Id == topicId && t.CourseCode == subject &&
+                    (input.ChapterId == null || t.ChapterId == input.ChapterId), ct);
                 CentModule.Check(linked is not null, "موضوع با درس انتخاب‌شده سازگار نیست.");
                 topic = linked!.Title;
             }
-            if (row.Subject != "" && (row.Subject != subject || row.Kind != input.Kind || row.TopicId != input.TopicId || row.Topic != topic))
+            if (input.ChapterId is {} chapterId)
+                CentModule.Check(await db.Chapters.AnyAsync(c => c.Id == chapterId && c.CourseCode == subject, ct), "فصل با درس انتخاب‌شده سازگار نیست.");
+            if (row.Subject != "" && (row.Subject != subject || row.Kind != input.Kind || row.TopicId != input.TopicId || row.ChapterId != input.ChapterId || row.Topic != topic))
                 CentAdminManagement.Block(await Exams.CentAdminExamDrafts.IsReferenced(id, db, ct), "درس، کاربرد یا مبحث سؤال در یک نسخه آزمون");
             CentModule.Check(input.Options.Length == 5 || !await db.Set<Exams.CentExamReleaseQuestion>()
                 .AnyAsync(q => q.QuestionId == id, ct), "سؤال آزمون رسمی باید دقیقاً پنج گزینه داشته باشد.");
@@ -325,7 +328,7 @@ public static class CentPracticeEndpoints
         CentModule.Check(input.Difficulty is "easy" or "medium" or "hard" &&
             (Exams.CentAdminExamDrafts.ValidKind(input.Kind) || input.Kind == "practice"),
             "سختی یا کاربرد سؤال معتبر نیست.");
-        CentModule.Check(input.Kind != "practice" || input.TopicId is not null && input.TopicId != Guid.Empty,
+        CentModule.Check(input.Kind != "practice" || input.TopicId is not null && input.TopicId != Guid.Empty || input.ChapterId is not null && input.ChapterId != Guid.Empty,
             "برای سؤال تمرین، مبحث دقیق درس را انتخاب کنید.");
         CentModule.Check(input.Text is { Length: > 0 and <= 8000 } && !string.IsNullOrWhiteSpace(input.Text) &&
             input.Explanation is { Length: <= 8000 }, "متن و توضیح سؤال را بررسی کنید.");
@@ -341,6 +344,7 @@ public static class CentPracticeEndpoints
     {
         row.ImageFile = CentQuestionImages.Apply(row.ImageFile, input.Image);
         row.TopicId = input.TopicId;
+        row.ChapterId = input.ChapterId;
         row.Subject = input.Subject; row.Topic = input.Topic ?? ""; row.Difficulty = input.Difficulty; row.Kind = input.Kind; row.Text = input.Text;
         row.OptionsJson = JsonSerializer.Serialize(input.Options, QuestionOptionsJson);
         row.CorrectAnswer = input.CorrectAnswer; row.Explanation = input.Explanation; row.Active = input.Active;

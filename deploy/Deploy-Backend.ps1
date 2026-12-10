@@ -2,6 +2,12 @@
 param()
 
 $ErrorActionPreference = 'Stop'
+$liara = Get-Command liara.cmd -ErrorAction Stop
+& $liara.Source whoami
+if ($LASTEXITCODE -ne 0) {
+    throw 'Liara authentication failed. Run liara login, complete sign-in, then retry. Nothing was built or deployed.'
+}
+
 $stageScript = Join-Path $PSScriptRoot 'Stage-CloudBackupRelease.ps1'
 & $stageScript | Tee-Object -Variable stageOutput
 $stageLine = $stageOutput | Where-Object { $_ -is [string] -and $_.StartsWith('Staged release: ') } | Select-Object -Last 1
@@ -14,7 +20,6 @@ if (-not ($descriptor.disks | Where-Object { $_.name -eq 'backup-keys' -and $_.m
 
 # Keep this explicit flag even though liara.json also declares the disk.
 # Disk bindings are release-specific; omitting them on a later release detaches the disk.
-$liara = Get-Command liara.cmd -ErrorAction Stop
 $deploymentLog = "$sourceStage.deploy.log"
 $previousErrorAction = $ErrorActionPreference
 try {

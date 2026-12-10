@@ -74,8 +74,8 @@ namespace Cent.Module.Migrations
                     b.Property<string>("AssessmentMode")
                         .IsRequired()
                         .ValueGeneratedOnAdd()
-                        .HasMaxLength(36)
-                        .HasColumnType("nvarchar(36)")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)")
                         .HasDefaultValue("overview");
 
                     b.Property<string>("CourseCodesJson")
@@ -737,6 +737,9 @@ namespace Cent.Module.Migrations
                     b.Property<bool>("Active")
                         .HasColumnType("bit");
 
+                    b.Property<Guid?>("ChapterId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<int>("CorrectAnswer")
                         .HasColumnType("int");
 
@@ -803,6 +806,8 @@ namespace Cent.Module.Migrations
                         .HasColumnType("uniqueidentifier");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("ChapterId");
 
                     b.HasIndex("ImportKey")
                         .IsUnique()
@@ -2156,6 +2161,11 @@ namespace Cent.Module.Migrations
 
             modelBuilder.Entity("Cent.Module.CentQuestion", b =>
                 {
+                    b.HasOne("Cent.Module.CentChapter", null)
+                        .WithMany()
+                        .HasForeignKey("ChapterId")
+                        .OnDelete(DeleteBehavior.NoAction);
+
                     b.HasOne("Cent.Module.CentSourceExercise", null)
                         .WithMany()
                         .HasForeignKey("SourceExerciseId")

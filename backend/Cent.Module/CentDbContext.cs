@@ -167,9 +167,11 @@ public class CentDbContext(DbContextOptions<CentDbContext> options) : DbContext(
             e.Property(x => x.OptionsJson).HasMaxLength(8000); e.Property(x => x.Explanation).HasMaxLength(8000);
             e.Property(x => x.ImageFile).IsUnicode(false);
             e.HasIndex(x => new { x.Active, x.Kind });
+            e.HasIndex(x => x.ChapterId);
+            e.HasOne<CentChapter>().WithMany().HasForeignKey(x => x.ChapterId).OnDelete(DeleteBehavior.NoAction);
         });
         b.Entity<CentAttempt>(e => {
-            e.ToTable("cent_attempts"); e.HasKey(x => x.Id); e.Property(x => x.Kind).HasMaxLength(16); e.Property(x => x.AssessmentMode).HasMaxLength(36);
+            e.ToTable("cent_attempts"); e.HasKey(x => x.Id); e.Property(x => x.Kind).HasMaxLength(16); e.Property(x => x.AssessmentMode).HasMaxLength(64);
             e.HasIndex(x => new { x.UserId, x.RequestId }).IsUnique();
             e.HasOne<CentUser>().WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.NoAction);
         });
