@@ -38,18 +38,109 @@ public sealed class CentGatewayTests
         Assert.Equal(1500000, json.GetProperty("amount").GetInt64());
         Assert.Equal("https://api.example/api/cent/v1/payments/callback", json.GetProperty("callback_url").GetString());
     }
+
+    [Fact]
+    public async Task Zibal_request_uses_storefront_callback_and_rial_amount()
+    {
+        var handler = new RecordingHandler("""{"result":100,"trackId":15966442233311}""");
+        var gateway = new CentGateway(new HttpClient(handler), ZibalConfiguration(), new ProductionEnvironment());
+        var order = new CentOrder { Provider = gateway.Provider, AmountRial = 160000, Title = "Course" };
+
+        order.Authority = await gateway.Request(order, "student@example.com", default);
+
+        Assert.Equal(CentGateway.ZibalProvider, order.Provider);
+        Assert.Equal("https://gateway.zibal.ir/start/15966442233311", gateway.CheckoutUrl(order));
+        Assert.Equal("https://gateway.zibal.ir/v1/request", handler.Uri!.AbsoluteUri);
+        using var document = JsonDocument.Parse(handler.Body!);
+        var json = document.RootElement;
+        Assert.Equal(160000, json.GetProperty("amount").GetInt64());
+        Assert.Equal(order.Id, json.GetProperty("orderId").GetGuid());
+        Assert.Equal("https://cent.example/cent-s/checkout/zibal-callback", json.GetProperty("callbackUrl").GetString());
+        Assert.False(json.TryGetProperty("email", out _));
+    }
+
+    [Fact]
+    public async Task Zibal_inquires_after_an_already_verified_response()
+    {
+        var order = new CentOrder { Provider = CentGateway.ZibalProvider, AmountRial = 160000, Authority = "15966442233311" };
+        var handler = new RecordingHandler("""{"result":201}""", VerifiedZibalResponse(order));
+        var gateway = new CentGateway(new HttpClient(handler), ZibalConfiguration(), new ProductionEnvironment());
+
+        var verification = await gateway.Verify(order, default);
+
+        Assert.Equal(201, verification.Code);
+        Assert.Equal("12312", verification.Reference);
+        Assert.Equal("/v1/inquiry", handler.Uri!.AbsolutePath);
+        using var document = JsonDocument.Parse(handler.Body!);
+        Assert.Equal(15966442233311L, document.RootElement.GetProperty("trackId").GetInt64());
+    }
+
+    [Theory]
+    [InlineData(-1, null)]
+    [InlineData(3, "CANCELLED")]
+    [InlineData(5, "FAILED")]
+    public async Task Zibal_uses_inquiry_to_distinguish_pending_from_terminal_results(int status, string? terminal)
+    {
+        var order = new CentOrder { Provider = CentGateway.ZibalProvider, AmountRial = 160000, Authority = "15966442233311" };
+        var handler = new RecordingHandler("""{"result":202}""", VerifiedZibalResponse(order, status));
+        var gateway = new CentGateway(new HttpClient(handler), ZibalConfiguration(), new ProductionEnvironment());
+
+        var verification = await gateway.Verify(order, default);
+
+        Assert.Null(verification.Reference);
+        Assert.Equal(terminal, verification.TerminalStatus);
+    }
+
+    [Fact]
+    public async Task Zibal_rejects_mismatched_amount_order_and_missing_live_reference()
+    {
+        var order = new CentOrder { Provider = CentGateway.ZibalProvider, AmountRial = 160000, Authority = "15966442233311" };
+        var results = new[] {
+            VerifiedZibalResponse(order, amount: 1), VerifiedZibalResponse(order, orderId: Guid.NewGuid()),
+            VerifiedZibalResponse(order, reference: null)
+        };
+        foreach (var response in results) {
+            var gateway = new CentGateway(new HttpClient(new RecordingHandler(response)), ZibalConfiguration(), new ProductionEnvironment());
+            var error = await Assert.ThrowsAsync<CentException>(() => gateway.Verify(order, default));
+            Assert.Equal("gateway_invalid_response", error.Code);
+        }
+    }
+
+    [Fact]
+    public void Zibal_sandbox_and_placeholder_merchant_are_unavailable_in_production()
+    {
+        var config = ZibalConfiguration();
+        var gateway = new CentGateway(new HttpClient(new RecordingHandler("null")), config, new ProductionEnvironment());
+        config["Cent:Payments:Zibal:UseSandbox"] = "true";
+        Assert.Throws<CentException>(() => gateway.CheckReady(gateway.Provider, 1000));
+        config["Cent:Payments:Zibal:UseSandbox"] = "false";
+        config["Cent:Payments:Zibal:MerchantId"] = "zibal";
+        Assert.Throws<CentException>(() => gateway.CheckReady(gateway.Provider, 1000));
+    }
+
+    private static string VerifiedZibalResponse(CentOrder order, int status = 1, long? amount = null, Guid? orderId = null, int? reference = 12312) =>
+        JsonSerializer.Serialize(new { result = 100, status, amount = amount ?? order.AmountRial, orderId = orderId ?? order.Id, refNumber = reference });
+
+    private static IConfiguration ZibalConfiguration()
+    {
+        var config = Configuration();
+        config["Cent:Payments:Provider"] = "Zibal";
+        config["Cent:Payments:Zibal:MerchantId"] = "test-merchant-placeholder";
+        return config;
+    }
     private static IConfiguration Configuration() => new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> {
         ["Cent:Payments:MerchantId"] = Guid.NewGuid().ToString(), ["Cent:Payments:AllowDevelopmentMock"] = "true",
         ["Cent:Payments:Sandbox"] = "false", ["Cent:ClientBaseUrl"] = "https://cent.example/cent-s", ["Cent:PublicApiBaseUrl"] = "https://api.example"
     }).Build();
-    private sealed class RecordingHandler(string payload) : HttpMessageHandler
+    private sealed class RecordingHandler(params string[] payloads) : HttpMessageHandler
     {
+        private readonly Queue<string> responses = new(payloads);
         public Uri? Uri { get; private set; }
         public string? Body { get; private set; }
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             Uri = request.RequestUri; Body = await request.Content!.ReadAsStringAsync(ct);
-            return new(HttpStatusCode.OK) { Content = new StringContent(payload, Encoding.UTF8, "application/json") };
+            return new(HttpStatusCode.OK) { Content = new StringContent(responses.Dequeue(), Encoding.UTF8, "application/json") };
         }
     }
     private sealed class ProductionEnvironment : IHostEnvironment

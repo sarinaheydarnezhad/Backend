@@ -57,7 +57,8 @@ public static class CentAdminConsole
                 finance = CentAdminSecurity.Allows(p.FindFirstValue(ClaimTypes.Role), "finance") ? new {
                     orders = await db.Orders.CountAsync(ct), paid = await db.Orders.CountAsync(x => x.Status == "PAID" && x.Provider != CentGateway.NoPaymentProvider, ct),
                     pending = await db.Orders.CountAsync(x => x.Status == "PENDING", ct),
-                    incomeRial = await db.Orders.Where(x => x.Status == "PAID" && x.Provider == "ZARINPAL").SumAsync(x => (long?)x.AmountRial, ct) ?? 0,
+                    incomeRial = await db.Orders.Where(x => x.Status == "PAID" &&
+                        (x.Provider == "ZARINPAL" || x.Provider == CentGateway.ZibalProvider)).SumAsync(x => (long?)x.AmountRial, ct) ?? 0,
                     activeSubscriptions = await db.Entitlements.CountAsync(x => x.Kind == "SUBSCRIPTION" && x.RevokedAt == null && x.StartsAt <= now && x.ExpiresAt > now, ct)
                 } : null
             });
