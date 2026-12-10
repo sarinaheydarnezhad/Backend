@@ -63,6 +63,7 @@ public class CentDbContext(DbContextOptions<CentDbContext> options) : DbContext(
                 "([Phone] IS NULL AND [PhoneVerifiedAt] IS NULL) OR ([Phone] IS NOT NULL AND [PhoneVerifiedAt] IS NOT NULL)"));
             e.HasKey(x => x.Id);
             e.Property(x => x.Name).HasMaxLength(120); e.Property(x => x.Email).HasMaxLength(256);
+            e.Property(x => x.StudyGoalJson).HasMaxLength(512);
             e.Property(x => x.NormalizedEmail).HasMaxLength(256); e.Property(x => x.PasswordHash).HasMaxLength(512);
             e.Property(x => x.Role).HasMaxLength(16); e.HasIndex(x => x.NormalizedEmail).IsUnique();
             e.Property(x => x.GoogleSubject).HasMaxLength(255).IsUnicode(false);
