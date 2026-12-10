@@ -105,6 +105,7 @@ public static class CentModule
         group.MapGet("/status", (CentGateway gateway) => Results.Ok(new { service = "Cent", payments = gateway.Mode, screenshotBlocking = false }));
         group.MapCentAuth();
         group.MapCentStudyGoal();
+        group.MapCentStudyActivity();
         group.MapCentContent();
         CentOriginalLessonFiles.Map(group);
         group.MapCentCommerce();

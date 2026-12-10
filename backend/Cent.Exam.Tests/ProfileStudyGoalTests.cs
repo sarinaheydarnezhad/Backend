@@ -38,12 +38,14 @@ public sealed class ProfileStudyGoalTests
             try { return await next(context); }
             catch (CentException error) { return Results.Json(new { message = error.Message }, statusCode: error.Status); }
         });
-        group.MapCentStudyGoal(); await app.StartAsync();
+        group.MapCentStudyGoal(); group.MapCentStudyActivity(); await app.StartAsync();
         using var client = app.GetTestClient(); const string path = "/api/cent/v1/me/study-goal";
         var input = new CentStudyGoalInput(15, [6, 0, 3], DateOnly.FromDateTime(DateTime.UtcNow.AddDays(120)));
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync(path)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/api/cent/v1/me/study-activity")).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.PutAsJsonAsync(path, input)).StatusCode);
         client.DefaultRequestHeaders.Authorization = new("Bearer", first.Id.ToString());
+        Assert.Equal(new CentStudyActivitySummary(0, false), await client.GetFromJsonAsync<CentStudyActivitySummary>("/api/cent/v1/me/study-activity"));
         var defaults = await client.GetFromJsonAsync<CentStudyGoalInput>(path);
         Assert.Equal(10, defaults!.DailyPages); Assert.Equal([0, 1, 2, 3, 4, 5], defaults.StudyDays!);
         Assert.Equal(HttpStatusCode.OK, (await client.PutAsJsonAsync(path, input)).StatusCode);

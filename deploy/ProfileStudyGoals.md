@@ -23,6 +23,8 @@ Weekdays are Saturday (0) through Friday (6). Daily pages must be 1–60; select
 
 The profile calculates weekly pages and its pace suggestion from the saved schedule and accessible library's unread pages. It does not claim to measure daily study activity or modify dashboard progress.
 
+The redesigned dashboard reads the same saved goal and adds `GET /api/cent/v1/me/study-activity` (authenticated). This returns `streakDays` and `studiedToday` from the account's existing `READER_DOCUMENT_OPEN` audit events and saved reading progress. Calendar days use Asia/Tehran; multiple opens on a day count once. A streak ending yesterday remains active until today ends. A missed day resets the current streak. Future timestamps and other users' activity are excluded. This endpoint requires no additional migration or historical data writes. `StudyActivityTests` and the authenticated HTTP tests cover these rules; `tests/browser/check-dashboard-redesign.mjs` covers dashboard layouts, values, links, fresh accounts and retry behavior with isolated API fixtures.
+
 Verification: `ProfileStudyGoalTests` exercises authenticated HTTP reads/writes, defaults, persistence across clients, account isolation, invalid inputs, date clearing, and unchanged names. `tests/browser/check-profile-redesign.mjs` in the frontend exercises the responsive profile and goal controls with isolated API fixtures.
 
 These changes and the migration have not been deployed or applied to the live database.
