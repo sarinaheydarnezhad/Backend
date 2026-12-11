@@ -57,7 +57,7 @@ public sealed partial class CentSmsAuth(CentDbContext db, IConfiguration config,
     private static string Mac(byte[] key, string value) => Convert.ToHexString(HMACSHA256.HashData(key, Encoding.UTF8.GetBytes(value)));
     private static string Proof(byte[] key, string hash, string phone, string code, Guid? target) => Mac(key, $"otp:{hash}:{phone}:{target}:{code}");
 
-    public async Task<CentSmsRequested> Request(string input, string ip, Guid? target, CancellationToken ct, bool recovery = false)
+    public async Task<CentSmsRequested> Request(string input, string ip, Guid? target, CancellationToken ct, bool recovery = false, string? journeyDevice = null)
     {
         var phone = CentIranPhone.Normalize(input); var key = Key(); var now = clock.GetUtcNow();
         var id = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)); var hash = ChallengeHash(id, recovery);
@@ -72,7 +72,9 @@ public sealed partial class CentSmsAuth(CentDbContext db, IConfiguration config,
                 throw new CentException(409, "phone_already_linked", "حساب شما از قبل شماره موبایل تأییدشده دارد.");
             await Budget("global", Setting("GlobalPerMinute", 100, 1, 1000), 60, 0, now, ct);
             await Budget("ip:" + Mac(key, ip), Setting("IpPerHour", 20, 1, 100), 3600, 0, now, ct);
-            await Budget("phone:" + Mac(key, phone), Setting("PhonePerHour", 5, 1, 10), 3600, cooldown, now, ct);
+            await Budget("phone:" + Mac(key, phone), journeyDevice is null ? Setting("PhonePerHour", 5, 1, 10) : 3, 3600, cooldown, now, ct);
+            if (journeyDevice is not null)
+                await Budget("journey-device:" + Mac(key, journeyDevice), 3, 3600, cooldown, now, ct);
             if (recovery) target = await db.Users.Where(u => u.Phone == phone)
                 .Select(u => (Guid?)u.Id).SingleOrDefaultAsync(ct);
             challenge.LinkUserId = target;

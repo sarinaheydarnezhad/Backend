@@ -18,7 +18,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Cent.Exam.Tests;
 
-public sealed class AdminApiTests
+public sealed partial class AdminApiTests
 {
     private const string SamplePng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC";
     private const string SampleImage = "data:image/png;base64," + SamplePng;

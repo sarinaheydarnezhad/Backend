@@ -149,6 +149,16 @@ using (var scope = app.Services.CreateScope()) {
         await db.Database.ExecuteSqlRawAsync("ALTER TABLE cent_documents ADD COLUMN OriginalFileName TEXT NULL");
     // EnsureCreated does not add tables to an existing preview database.
     await db.Database.ExecuteSqlRawAsync("""
+        CREATE TABLE IF NOT EXISTS cent_diagnostic_guests (
+            TokenHash TEXT NOT NULL PRIMARY KEY, Id TEXT NOT NULL, VersionId TEXT NOT NULL,
+            CoursesJson TEXT NOT NULL, QuestionsJson TEXT NOT NULL, AnswersJson TEXT NULL,
+            CreatedAt INTEGER NOT NULL, Deadline INTEGER NOT NULL, ExpiresAt INTEGER NOT NULL,
+            SubmittedAt INTEGER NULL, ClaimedBy TEXT NULL
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS IX_cent_diagnostic_guests_Id ON cent_diagnostic_guests (Id);
+        CREATE INDEX IF NOT EXISTS IX_cent_diagnostic_guests_ExpiresAt ON cent_diagnostic_guests (ExpiresAt);
+        """);
+    await db.Database.ExecuteSqlRawAsync("""
         CREATE TABLE IF NOT EXISTS cent_document_originals (
             DocumentId TEXT NOT NULL PRIMARY KEY REFERENCES cent_documents(Id) ON DELETE CASCADE,
             Bytes BLOB NOT NULL

@@ -53,6 +53,7 @@ public class CentDbContext(DbContextOptions<CentDbContext> options) : DbContext(
             e.HasIndex(x => x.UpdatedAt);
         });
         CentSmsModel.Configure(b);
+        CentDiagnosticJourney.Configure(b);
         CentSubjectCommerceModel.Configure(b);
         CentDiscountCodes.Configure(b);
         Exams.CentExamModel.Configure(b);

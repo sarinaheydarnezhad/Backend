@@ -112,6 +112,7 @@ public static class CentModule
         group.MapCentSubjects();
         group.MapCentAdmin();
         group.MapCentPractice();
+        group.MapDiagnosticJourney();
         group.MapCentLearning();
         if (app.Configuration.GetValue("Cent:Exams:Enabled", true)) Exams.CentExamEndpoints.MapCentExams(group);
     }
