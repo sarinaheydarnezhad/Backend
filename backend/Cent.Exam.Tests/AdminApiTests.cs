@@ -767,6 +767,16 @@ public sealed partial class AdminApiTests
         var catalog = await Json(await f.Client.GetAsync($"{root}/catalog"));
         var package = Assert.Single(catalog.GetProperty("packages").EnumerateArray());
         Assert.Equal("Priced Simulator", Assert.Single(package.GetProperty("examTitles").EnumerateArray()).GetString());
+        (await f.Client.PutAsJsonAsync($"{root}/admin/store-packages/{packageId}", new {
+            title = "Simulator package", subjectIds = Array.Empty<string>(), examVersionIds = new[] { id }, active = true,
+            plans = new[] { new { months = 1, priceRial = 0 } }
+        })).EnsureSuccessStatusCode();
+        catalog = await Json(await f.Client.GetAsync($"{root}/catalog"));
+        package = Assert.Single(catalog.GetProperty("packages").EnumerateArray());
+        Assert.Empty(package.GetProperty("subjectIds").EnumerateArray());
+        Assert.True(package.GetProperty("active").GetBoolean());
+        Assert.Equal(0, Assert.Single(package.GetProperty("plans").EnumerateArray()).GetProperty("priceRial").GetInt64());
+        Assert.Equal(id, Assert.Single(package.GetProperty("examVersionIds").EnumerateArray()).GetString());
     }
 
     [Fact]

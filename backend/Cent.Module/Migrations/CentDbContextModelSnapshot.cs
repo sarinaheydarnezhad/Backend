@@ -602,7 +602,7 @@ namespace Cent.Module.Migrations
                     b.Property<DateTimeOffset?>("PaidAt")
                         .HasColumnType("datetimeoffset");
 
-                    b.Property<Guid>("ProductId")
+                    b.Property<Guid?>("ProductId")
                         .HasColumnType("uniqueidentifier");
 
                     b.Property<string>("Provider")
@@ -1361,7 +1361,7 @@ namespace Cent.Module.Migrations
 
                     b.ToTable("cent_subject_order_lines", null, t =>
                         {
-                            t.HasCheckConstraint("CK_cent_subject_line_amount", "[ListRial] > 0 AND [DiscountRial] >= 0 AND [PayableRial] = [ListRial] - [DiscountRial] AND [PayableRial] >= 0");
+                            t.HasCheckConstraint("CK_cent_subject_line_amount", "[ListRial] >= 0 AND [DiscountRial] >= 0 AND [PayableRial] = [ListRial] - [DiscountRial] AND [PayableRial] >= 0");
                         });
                 });
 
@@ -2151,8 +2151,7 @@ namespace Cent.Module.Migrations
                     b.HasOne("Cent.Module.CentProduct", null)
                         .WithMany()
                         .HasForeignKey("ProductId")
-                        .OnDelete(DeleteBehavior.NoAction)
-                        .IsRequired();
+                        .OnDelete(DeleteBehavior.NoAction);
 
                     b.HasOne("Cent.Module.CentTraining", null)
                         .WithMany()

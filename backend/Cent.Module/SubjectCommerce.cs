@@ -55,7 +55,7 @@ public sealed class CentSubjectCommerce(CentDbContext db, CentGateway gateway)
             }
         }
         return await SaveQuote(owner, new(Guid.NewGuid(), lines.Select(l => l.SubjectId).ToArray(), lines.Count,
-            lines.Sum(l => l.ListRial), 0, lines.Sum(l => l.DiscountRial), lines.Sum(l => l.PayableRial), "IRR",
+            items.Sum(i => i.Plan.PriceRial), 0, items.Sum(i => i.Plan.PriceRial - i.Plan.PayableRial), items.Sum(i => i.Plan.PayableRial), "IRR",
             CentSubjectPricing.CartVersion, CentSubjectPricing.CartTermPolicy, DateTimeOffset.UtcNow.AddMinutes(15), lines.ToArray(), items), ct);
     }
 
@@ -160,7 +160,7 @@ public sealed class CentSubjectCommerce(CentDbContext db, CentGateway gateway)
                 }
                 var provider = q.PayableRial == 0 ? CentGateway.NoPaymentProvider : gateway.Provider;
                 gateway.CheckReady(provider, q.PayableRial);
-                order = new CentOrder { UserId = owner, ProductId = q.Lines[0].ProductId, RequestId = requestId,
+                order = new CentOrder { UserId = owner, ProductId = q.Lines.FirstOrDefault()?.ProductId, RequestId = requestId,
                     Kind = "SUBJECT_ORDER", Title = title.Length <= 200 ? title : title[..199] + "…", AmountRial = q.PayableRial,
                     Provider = provider, DiscountCodeId = q.CodeDiscount?.Id };
                 db.Orders.Add(order); row.OrderId = order.Id;
@@ -222,8 +222,17 @@ public sealed class CentSubjectCommerce(CentDbContext db, CentGateway gateway)
                 q.Lines.All(l => l.Months == 12) ||
             q.PricingVersion == CentSubjectPricing.CartVersion && q.TermPolicy == CentSubjectPricing.CartTermPolicy &&
                 q.Lines.All(l => l.Months is >= 0 and <= 12);
+        var examOnlyPayable = q.Items?.Where(item => item.SubjectIds.Length == 0 && item.ExamVersionIds is { Length: > 0 })
+            .Sum(item => item.Plan.PayableRial) ?? 0;
+        if (examOnlyPayable > 0 && q.CodeDiscount is { } discount) {
+            var beforeDiscount = q.PayableRial + discount.AmountRial;
+            // Course lines receive the rounded-down share. The rest applies to simulator-only packages.
+            var courseShare = (long)((decimal)(beforeDiscount - examOnlyPayable) * discount.AmountRial / beforeDiscount);
+            examOnlyPayable -= discount.AmountRial - courseShare;
+        }
         CentModule.Check(q.Currency == "IRR" && validTerms &&
-            q.PayableRial == order.AmountRial && lines.Count == q.DistinctCount && lines.Sum(l => l.PayableRial) == order.AmountRial &&
+            q.PayableRial == order.AmountRial && lines.Count == q.DistinctCount &&
+            lines.Sum(l => l.PayableRial) + examOnlyPayable == order.AmountRial &&
             q.Lines.All(l => lines.Any(s => s.SubjectId == l.SubjectId && s.ProductId == l.ProductId && s.PayableRial == l.PayableRial && s.ContentReleaseId == l.ContentReleaseId)),
             "اطلاعات سفارش نیاز به بررسی دارد.", 409, "order_integrity_error");
         var parent = new CentEntitlement { UserId = order.UserId, OrderId = order.Id, Kind = "SUBJECT_ORDER", StartsAt = paidAt };

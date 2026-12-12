@@ -362,8 +362,12 @@ public sealed class SubjectCommerceTests
             f.Commerce.QuoteCart(f.Owner.Id, [new("biology", 1, false)], default))).Code);
     }
 
-    [Fact]
-    public async Task Paid_package_grants_one_attempt_for_its_frozen_simulator()
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task Package_grants_one_attempt_for_its_frozen_simulator(bool includesCourse, bool free)
     {
         await using var f = await Fixture.Create();
         var id = "custom-" + Guid.NewGuid().ToString("N");
@@ -374,8 +378,9 @@ public sealed class SubjectCommerceTests
         };
         var version = new CentExamVersion { Id = id, ConfigurationRevision = id, DefinitionJson = CentExamJson.Write(definition),
             Status = "PUBLISHED", AvailableForNewStarts = true, PackageOnly = true };
-        var package = new CentRecommendedBundle { Id = "simulator-package", Title = "Course and simulator", Active = true,
-            SubjectsJson = """["math"]""", PlansJson = """[{"months":1,"priceRial":900}]""",
+        var package = new CentRecommendedBundle { Id = "simulator-package", Title = "Simulator package", Active = true,
+            SubjectsJson = includesCourse ? """["math"]""" : "[]",
+            PlansJson = free ? """[{"months":1,"priceRial":0}]""" : """[{"months":1,"priceRial":1000,"salePriceRial":900}]""",
             ExamVersionIdsJson = JsonSerializer.Serialize(new[] { id }) };
         f.Db.AddRange(question, version, package);
         await f.Db.SaveChangesAsync();
@@ -383,38 +388,61 @@ public sealed class SubjectCommerceTests
         var store = new CentExamStore(f.Db, clock);
         var access = new CentAccess(f.Db);
         var service = new CentExamService(store, new ExistingCentMockAdmission(access));
+        async Task<bool> IsLocked(Guid owner) => AsJson(await service.Versions(default, owner)).GetProperty("versions")
+            .EnumerateArray().Single(v => v.GetProperty("examVersionId").GetString() == id).GetProperty("packageLocked").GetBoolean();
         var request = new StartMockExam(Guid.NewGuid(), id, id);
+        Assert.True(await IsLocked(f.Owner.Id));
         Assert.Equal("exam_payment_required", (await Assert.ThrowsAsync<CentException>(() =>
             service.Start(f.Owner.Id, request, default))).Code);
 
         var cart = new CartSelection[] { new(package.Id, 1, true) };
         var quote = await f.Commerce.QuoteCart(f.Owner.Id, cart, default);
+        Assert.Equal(free ? 0 : 1000, quote.SubtotalRial);
+        Assert.Equal(free ? 0 : 100, quote.DiscountRial);
+        Assert.Equal(free ? 0 : 900, quote.PayableRial);
+        Assert.Equal(includesCourse ? 1 : 0, quote.Lines.Length);
         Assert.Equal(id, Assert.Single(Assert.Single(quote.Items!).ExamVersionIds!));
         package.ExamVersionIdsJson = null;
         await f.Db.SaveChangesAsync();
         Assert.Equal("cart_changed", (await Assert.ThrowsAsync<CentException>(() =>
             f.Commerce.Checkout(f.Owner.Id, quote.Id, Guid.NewGuid(), false, f.Owner.Email, default))).Code);
         package.ExamVersionIdsJson = JsonSerializer.Serialize(new[] { id });
+        var discount = new CentDiscountCode { Code = "ABCDEF0123456789", Value = 100, UserLimit = 1 };
+        f.Db.Add(discount);
         await f.Db.SaveChangesAsync();
 
         quote = await f.Commerce.QuoteCart(f.Owner.Id, cart, default);
-        var checkout = AsJson(await f.Commerce.Checkout(f.Owner.Id, quote.Id, Guid.NewGuid(), false, f.Owner.Email, default));
+        if (!free) quote = await f.Commerce.ApplyDiscount(f.Owner.Id, quote.Id, discount.Code, default);
+        Assert.Equal(free ? 0 : 800, quote.PayableRial);
+        var checkoutRequest = Guid.NewGuid();
+        var checkout = AsJson(await f.Commerce.Checkout(f.Owner.Id, quote.Id, checkoutRequest, false, f.Owner.Email, default));
         var order = await f.Db.Orders.AsNoTracking().SingleAsync(o => o.Id == checkout.GetProperty("id").GetGuid());
-        Assert.Equal(900, order.AmountRial);
-        Assert.Empty(await f.Db.Set<CentPackageExamAttempt>().ToListAsync());
+        Assert.Equal(free ? 0 : 800, order.AmountRial);
+        Assert.Equal(includesCourse, order.ProductId.HasValue);
+        Assert.Equal(!free, await IsLocked(f.Owner.Id));
+        if (free) {
+            Assert.Equal("PAID", order.Status);
+            Assert.Equal("NO_PAYMENT", order.Provider);
+            var repeated = AsJson(await f.Commerce.Checkout(f.Owner.Id, quote.Id, checkoutRequest, false, f.Owner.Email, default));
+            Assert.Equal(order.Id, repeated.GetProperty("id").GetGuid());
+        } else {
+            Assert.Empty(await f.Db.Set<CentPackageExamAttempt>().ToListAsync());
+        }
         package.Active = false;
         package.ExamVersionIdsJson = null;
         await f.Db.SaveChangesAsync();
-        await f.Pay(order);
+        if (!free) await f.Pay(order);
         var credit = await f.Db.Set<CentPackageExamAttempt>().SingleAsync();
         Assert.Equal(id, credit.ExamVersionId);
         Assert.NotNull(credit.ExpiresAtUtc);
-        Assert.True(await access.HasSubject(f.Owner.Id, "math", default));
+        Assert.Equal(includesCourse, await access.HasSubject(f.Owner.Id, "math", default));
+        Assert.False(await IsLocked(f.Owner.Id));
         var examRequest = request with { RequestId = credit.Id };
         var started = await service.Start(f.Owner.Id, examRequest, default);
         Assert.True(started.Created);
         Assert.False((await service.Start(f.Owner.Id, examRequest, default)).Created);
         Assert.Equal(1, await f.Db.Attempts.CountAsync(attempt => attempt.RequestId == credit.Id));
+        Assert.True(await IsLocked(f.Owner.Id));
         Assert.Equal("exam_payment_required", (await Assert.ThrowsAsync<CentException>(() =>
             service.Start(f.Owner.Id, request, default))).Code);
         var attemptId = AsJson(started.State).GetProperty("attemptId").GetGuid();

@@ -59,10 +59,12 @@ internal static class CentStorePricing
     public static async Task<CartQuoteItem[]> Resolve(CentDbContext db, CartSelection[]? selections,
         SubjectCatalogItem[] catalog, CancellationToken ct)
     {
-        CentModule.Check(selections is { Length: >= 1 } && selections.Length <= catalog.Length &&
+        CentModule.Check(selections is { Length: >= 1 } &&
             selections.All(s => s is not null && !string.IsNullOrWhiteSpace(s.Id) && s.Months is >= 0 and <= 12),
             "سبد خرید معتبر نیست.", 400, "invalid_cart");
         var packages = selections!.Any(s => s.IsPackage) ? await Packages(db, ct) : [];
+        CentModule.Check(selections!.Length <= catalog.Length + packages.Length,
+            "سبد خرید معتبر نیست.", 400, "invalid_cart");
         var items = new List<CartQuoteItem>();
         var subjects = new HashSet<string>();
         var exams = new HashSet<string>();
@@ -85,11 +87,12 @@ internal static class CentStorePricing
     private static T Read<T>(string json) => JsonSerializer.Deserialize<T>(json, CentSubjectCommerce.Json)!;
     private static string Write<T>(T value) => JsonSerializer.Serialize(value, CentSubjectCommerce.Json);
 
-    private static string ValidatePlans(SalePlan[]? plans, int minimum, bool required)
+    private static string ValidatePlans(SalePlan[]? plans, int minimum, bool required, bool allowFree = false)
     {
         CentModule.Check(plans is { Length: <= 13 } && (!required || plans.Length > 0) &&
-            plans.All(p => p is not null && p.Months is >= 0 and <= 12 && p.PriceRial >= minimum && p.PriceRial <= 1_000_000_000_000 &&
-                (p.SalePriceRial is null || p.SalePriceRial >= minimum && p.SalePriceRial < p.PriceRial)) &&
+            plans.All(p => p is not null && p.Months is >= 0 and <= 12 &&
+                (p.PriceRial >= minimum || allowFree && p.PriceRial == 0) && p.PriceRial <= 1_000_000_000_000 &&
+                (p.SalePriceRial is null || (p.SalePriceRial >= minimum || allowFree && p.SalePriceRial == 0) && p.SalePriceRial < p.PriceRial)) &&
             plans.Select(p => p.Months).Distinct().Count() == plans.Length,
             "برای هر مدت یک قیمت اصلی معتبر و در صورت نیاز یک قیمت تخفیفی کمتر وارد کنید.");
         return Write(plans!.OrderBy(p => p.Months == 0 ? 13 : p.Months));
@@ -132,18 +135,21 @@ internal static class CentStorePricing
         admin.MapPut("/store-packages/{id:guid}", async (Guid id, PackageInput input,
             ClaimsPrincipal actor, CentDbContext db, CancellationToken ct) => {
             var title = input.Title?.Trim();
-            var ids = input.SubjectIds;
+            var ids = input.SubjectIds ?? [];
             var exams = input.ExamVersionIds ?? [];
-            CentModule.Check(id != Guid.Empty && title is { Length: > 0 and <= 200 } && ids is { Length: >= 1 } &&
-                ids.Length + exams.Length >= 2 && ids.Distinct().Count() == ids.Length && exams.Distinct().Count() == exams.Length,
-                "عنوان بسته، دست‌کم یک درس و یک درس یا آزمون دیگر را وارد کنید.");
-            var courses = await db.Set<CentSubjectOffer>().Where(o => ids!.Contains(o.SubjectId)).CountAsync(ct);
-            CentModule.Check(courses == ids!.Length, "یکی از درس‌های بسته معتبر نیست.");
+            CentModule.Check(id != Guid.Empty && title is { Length: > 0 and <= 200 } &&
+                (ids.Length == 0 ? exams.Length > 0 : ids.Length + exams.Length >= 2) &&
+                ids.Distinct().Count() == ids.Length && exams.Distinct().Count() == exams.Length,
+                "عنوان بسته و دست‌کم یک آزمون یا دو مورد شامل درس و آزمون را وارد کنید.");
+            if (ids.Length > 0) {
+                var courses = await db.Set<CentSubjectOffer>().Where(o => ids.Contains(o.SubjectId)).CountAsync(ct);
+                CentModule.Check(courses == ids.Length, "یکی از درس‌های بسته معتبر نیست.");
+            }
             if (exams.Length > 0) {
                 var offers = await ExamOffers(db, ct);
                 CentModule.Check(exams.All(id => offers.Any(e => e.Id == id && (e.Available || !input.Active))), "یکی از آزمون‌های بسته در دسترس نیست.");
             }
-            var plans = ValidatePlans(input.Plans, ids.Length, true);
+            var plans = ValidatePlans(input.Plans, Math.Max(1, ids.Length), required: true, allowFree: true);
             var key = id.ToString();
             var row = await db.Set<CentRecommendedBundle>().FindAsync([key], ct);
             CentModule.Check(row is null || row.PlansJson is not null, "شناسهٔ بسته تکراری است.", 409);

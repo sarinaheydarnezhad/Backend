@@ -120,7 +120,7 @@ public sealed class CentOrder
     public Guid? DiscountCodeId { get; set; }
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid UserId { get; set; }
-    public Guid ProductId { get; set; }
+    public Guid? ProductId { get; set; }
     public Guid RequestId { get; set; }
     public string Title { get; set; } = "";
     public string Kind { get; set; } = "";

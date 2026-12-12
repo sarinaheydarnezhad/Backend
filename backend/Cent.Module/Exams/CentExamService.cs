@@ -44,6 +44,8 @@ public sealed class CentExamService(ICentExamStore store, ICentMockAdmission adm
     {
         var rows = await store.Versions(ct);
         var versions = new List<object>();
+        var packageAttempts = owner is { } buyer && rows.Any(v => v.PackageOnly)
+            ? (await store.AvailablePackageAttempts(buyer, ct)).ToHashSet(StringComparer.Ordinal) : [];
         bool? hasSubscription = null;
         foreach (var v in rows.Where(v => v.Status is "PUBLISHED" or "ARCHIVED")) {
             var (d, draft) = await ReadDefinition(v, ct);
@@ -55,7 +57,7 @@ public sealed class CentExamService(ICentExamStore store, ICentMockAdmission adm
             var price = draft is null ? ((long Price, long? Discount)?)null : CentAdminExamDrafts.StorePrice(v, draft);
             versions.Add(new { examVersionId = v.Id, label = d.Label, d.TotalQuestions, d.TotalDurationSeconds,
                 kind = draft?.Template?.Kind, priceRial = price?.Price, discountPriceRial = price?.Discount, subscriptionOnly = draft?.SubscriptionOnly,
-                packageOnly = v.PackageOnly,
+                packageOnly = v.PackageOnly, packageLocked = v.PackageOnly && !packageAttempts.Contains(v.Id),
                 status = v.Status, availableForNewStarts = reason is null, availabilityReason = reason });
         }
         return new { contractVersion = 1, versions };
@@ -136,8 +138,8 @@ public sealed class CentExamService(ICentExamStore store, ICentMockAdmission adm
             if (draft is not null) {
                 if (draft.SubscriptionOnly) CentModule.Check(await store.HasSubscription(owner, ct),
                     "برای شروع این آزمون اشتراک فعال لازم است.", 403, "exam_access_required");
-                if (input.RetakeOf == null && (CentAdminExamDrafts.StorePrice(row, draft).Price > 0 || row.PackageOnly))
-                    await store.AuthorizePaidStart(owner, row.Id, input.RequestId, ct);
+                if (row.PackageOnly || (input.RetakeOf == null && CentAdminExamDrafts.StorePrice(row, draft).Price > 0))
+                    await store.AuthorizePaidStart(owner, row.Id, input.RequestId, ct, packageOnly: row.PackageOnly);
                 CentModule.Check((await store.Version(row.Id, ct))?.Revision == row.Revision,
                     "Exam configuration changed; reload before starting.", 409, "configuration_changed");
                 var bankRun = CentExamAssembly.Assemble(owner, input.RequestId, d, CentAdminExamDrafts.Manifest(d, draft),
