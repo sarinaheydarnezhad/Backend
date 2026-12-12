@@ -162,6 +162,10 @@ public sealed class CentPayments(CentDbContext db, CentGateway gateway)
         await using (var transaction = await db.Database.BeginTransactionAsync(ct)) {
             await db.Users.Where(u => u.Id == userId).ExecuteUpdateAsync(u => u.SetProperty(x => x.PurchaseVersion, x => x.PurchaseVersion + 1), ct);
             var product = await Exams.CentExamStore.FindPaidProduct(db, versionId, ct);
+            var bonus = await CentStorePricing.Bonus(db, ct);
+            CentModule.Check(bonus?.ExamVersionId != versionId ||
+                !await CentStorePricing.HasReceivedExam(db, userId, versionId, ct),
+                "این آزمون رایگان قبلاً به حساب شما اضافه شده است.", 409, "already_owned");
             CentModule.Check(await Exams.CentExamStore.ActivePaidAttempt(db, userId, versionId, ct) is null,
                 "ابتدا تلاش فعلی را ادامه دهید.", 409, "exam_attempt_active");
             var available = await Exams.CentExamStore.UnspentOrders(db, userId, product.Id)

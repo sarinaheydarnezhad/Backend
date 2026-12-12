@@ -17,9 +17,40 @@ public sealed record StorePackage(string Id, string Title, string[] SubjectIds, 
     string[] ExamVersionIds, string[] ExamTitles, bool ExamsAvailable);
 public sealed record CartSelection(string Id, int Months, bool IsPackage);
 public sealed record CartQuoteItem(CartSelection Selection, string Title, string[] SubjectIds, SalePlan Plan, string[]? ExamVersionIds = null);
+public sealed record SimulatorBonus(string ExamVersionId, string Title, long PriceRial, string? PackageId = null);
 
 internal static class CentStorePricing
 {
+    // Match the published storefront product, including Persian/Arabic spelling variants.
+    internal static string BonusTitleKey(string title) => string.Concat(title.Normalize()
+        .Replace('ي', 'ی').Replace('ك', 'ک').Where(c => !char.IsWhiteSpace(c) && c != '\u200c'));
+
+    public static async Task<SimulatorBonus?> Bonus(CentDbContext db, CancellationToken ct)
+    {
+        var matches = (await Packages(db, ct)).Where(p => p.Active && p.ExamsAvailable &&
+            p.SubjectIds.Length == 0 && p.ExamVersionIds.Length == 1 &&
+            p.Plans.Any(plan => plan.PriceRial > 0 && plan.PayableRial == 0) &&
+            (IsBonusTitle(p.Title) || p.ExamTitles.Any(IsBonusTitle))).ToArray();
+        if (matches.Select(p => p.ExamVersionIds[0]).Distinct().Count() != 1) return null;
+        var match = matches[0];
+        return new(match.ExamVersionIds[0], match.ExamTitles[0],
+            match.Plans.First(p => p.PriceRial > 0 && p.PayableRial == 0).PriceRial, match.Id);
+    }
+
+    private static bool IsBonusTitle(string title) => new[] { "آزمون شبیه‌ساز شماره یک", "آزمون شبیه‌ساز شماره 1", "آزمون شبیه‌ساز شماره ۱", "آزمون شبیه‌ساز شماره ١" }
+        .Any(name => BonusTitleKey(name) == BonusTitleKey(title));
+
+    public static async Task<bool> HasReceivedExam(CentDbContext db, Guid owner, string versionId, CancellationToken ct)
+    {
+        var productId = CentAdminExamDrafts.ProductId(versionId);
+        return await db.Orders.AnyAsync(o => o.UserId == owner && o.ProductId == productId &&
+                o.Kind == CentAdminExamDrafts.PaidKind && o.Status == "PAID", ct) ||
+            await (from entry in db.Set<CentPackageExamAttempt>() join order in db.Orders on entry.OrderId equals order.Id
+                where order.UserId == owner && order.Status == "PAID" && entry.ExamVersionId == versionId
+                select entry.Id).AnyAsync(ct) ||
+            await (from mock in db.MockAttempts join attempt in db.Attempts on mock.AttemptId equals attempt.Id
+                where attempt.UserId == owner && mock.ExamVersionId == versionId select mock.AttemptId).AnyAsync(ct);
+    }
     private sealed record CoursePricingInput(SalePlan[] Plans);
     private sealed record PackageInput(string Title, string[] SubjectIds, SalePlan[] Plans, bool Active, string[]? ExamVersionIds = null);
     private sealed record ExamPriceInput(int Revision, long PriceRial, long? DiscountPriceRial, bool PackageOnly);
@@ -100,6 +131,10 @@ internal static class CentStorePricing
 
     public static void Map(RouteGroupBuilder group)
     {
+        group.MapGet("/catalog/simulator-bonus", async (ClaimsPrincipal actor, CentDbContext db, CancellationToken ct) => {
+            var exam = await Bonus(db, ct);
+            return Results.Ok(new { exam, owned = exam is not null && await HasReceivedExam(db, actor.UserId(), exam.ExamVersionId, ct) });
+        }).RequireAuthorization("CentUser");
         var admin = group.MapGroup("/admin").RequireAuthorization("CentAdmin:finance");
         admin.MapPut("/subject-offers/{subjectId}/pricing", async (string subjectId, CoursePricingInput input,
             ClaimsPrincipal actor, CentDbContext db, CancellationToken ct) => {

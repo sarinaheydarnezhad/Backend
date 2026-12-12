@@ -13,7 +13,8 @@ public sealed record SubjectQuoteLine(string SubjectId, Guid ProductId, string T
     long ListRial, long DiscountRial, long PayableRial, DateTimeOffset? CurrentAccessEnd, int Months = 12);
 public sealed record SubjectQuote(Guid Id, string[] SubjectIds, int DistinctCount, long SubtotalRial, int DiscountPercent,
     long DiscountRial, long PayableRial, string Currency, string PricingVersion, string TermPolicy,
-    DateTimeOffset ExpiresAt, SubjectQuoteLine[] Lines, CartQuoteItem[]? Items = null, CentAppliedDiscount? CodeDiscount = null);
+    DateTimeOffset ExpiresAt, SubjectQuoteLine[] Lines, CartQuoteItem[]? Items = null, CentAppliedDiscount? CodeDiscount = null,
+    SimulatorBonus? SimulatorBonus = null);
 public static class CentSubjectPricing
 {
     public const string Version = "subject-irr-2026-v1";
@@ -40,6 +41,12 @@ public sealed class CentSubjectCommerce(CentDbContext db, CentGateway gateway)
     private async Task<SubjectQuote> QuoteCart(Guid owner, CartSelection[] selections, SubjectCatalogItem[] catalog, CancellationToken ct)
     {
         var items = await CentStorePricing.Resolve(db, selections, catalog, ct);
+        var bonus = await CentStorePricing.Bonus(db, ct);
+        if (bonus is not null && selections.Any(s => s.IsPackage && s.Id == bonus.PackageId))
+            CentModule.Check(!await CentStorePricing.HasReceivedExam(db, owner, bonus.ExamVersionId, ct),
+                "این آزمون رایگان قبلاً به حساب شما اضافه شده است.", 409, "already_owned");
+        if (bonus is not null && (items.Any(i => (i.ExamVersionIds ?? []).Contains(bonus.ExamVersionId)) ||
+            await CentStorePricing.HasReceivedExam(db, owner, bonus.ExamVersionId, ct))) bonus = null;
         var lines = new List<SubjectQuoteLine>();
         foreach (var item in items) {
             var count = item.SubjectIds.Length;
@@ -56,7 +63,8 @@ public sealed class CentSubjectCommerce(CentDbContext db, CentGateway gateway)
         }
         return await SaveQuote(owner, new(Guid.NewGuid(), lines.Select(l => l.SubjectId).ToArray(), lines.Count,
             items.Sum(i => i.Plan.PriceRial), 0, items.Sum(i => i.Plan.PriceRial - i.Plan.PayableRial), items.Sum(i => i.Plan.PayableRial), "IRR",
-            CentSubjectPricing.CartVersion, CentSubjectPricing.CartTermPolicy, DateTimeOffset.UtcNow.AddMinutes(15), lines.ToArray(), items), ct);
+            CentSubjectPricing.CartVersion, CentSubjectPricing.CartTermPolicy, DateTimeOffset.UtcNow.AddMinutes(15), lines.ToArray(), items,
+            SimulatorBonus: bonus), ct);
     }
 
     private async Task<SubjectQuote> SaveQuote(Guid owner, SubjectQuote quote, CancellationToken ct)
@@ -138,6 +146,10 @@ public sealed class CentSubjectCommerce(CentDbContext db, CentGateway gateway)
             else {
                 CentModule.Check(row!.ExpiresAt > DateTimeOffset.UtcNow, "اعتبار پیش‌فاکتور تمام شده؛ قیمت را دوباره دریافت کن.", 409, "quote_expired");
                 var q = JsonSerializer.Deserialize<SubjectQuote>(row.PayloadJson, Json)!;
+                var bonus = await CentStorePricing.Bonus(db, ct);
+                if (bonus is not null && q.Items?.Any(i => i.Selection.IsPackage && i.Selection.Id == bonus.PackageId) == true)
+                    CentModule.Check(!await CentStorePricing.HasReceivedExam(db, owner, bonus.ExamVersionId, ct),
+                        "این آزمون رایگان قبلاً به حساب شما اضافه شده است.", 409, "already_owned");
                 var catalog = await CentSubjectCatalog.Read(db, ct);
                 CentModule.Check(q.Lines.All(l => catalog.Any(s => s.SubjectId == l.SubjectId && s.Available &&
                     s.ProductId == l.ProductId && s.ContentReleaseId == l.ContentReleaseId)), "وضعیت درس تغییر کرده؛ دوباره انتخاب کن.", 409, "subject_unavailable");
@@ -244,10 +256,19 @@ public sealed class CentSubjectCommerce(CentDbContext db, CentGateway gateway)
                 SubjectId = line.SubjectId, ContentReleaseId = line.ContentReleaseId, StartsAt = starts,
                 ExpiresAt = line.Months == 0 ? null : starts.AddMonths(line.Months) });
         }
+        var currentBonus = await CentStorePricing.Bonus(db, ct);
         foreach (var item in q.Items ?? [])
-            foreach (var versionId in item.ExamVersionIds ?? [])
+            foreach (var versionId in item.ExamVersionIds ?? []) {
+                if (versionId == currentBonus?.ExamVersionId &&
+                    await CentStorePricing.HasReceivedExam(db, order.UserId, versionId, ct)) continue;
                 db.Add(new CentPackageExamAttempt { OrderId = order.Id, ExamVersionId = versionId,
                     ExpiresAtUtc = item.Plan.Months == 0 ? null : paidAt.UtcDateTime.AddMonths(item.Plan.Months) });
+            }
+        // Payment fulfillment holds the user lock. Recheck here because another order
+        // may have completed after this quote was created.
+        if (q.SimulatorBonus is { } bonus &&
+            !await CentStorePricing.HasReceivedExam(db, order.UserId, bonus.ExamVersionId, ct))
+            db.Add(new CentPackageExamAttempt { OrderId = order.Id, ExamVersionId = bonus.ExamVersionId });
     }
 }
 
