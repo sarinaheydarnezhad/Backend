@@ -35,7 +35,10 @@ internal static class CentAdminExamDrafts
 
     internal static Draft ReadDraft(CentExamVersion row)
     {
-        if (row.Title is null) return CentExamJson.Read<Draft>(row.DefinitionJson);
+        if (row.Title is null) {
+            var legacy = CentExamJson.Read<Draft>(row.DefinitionJson);
+            return legacy with { SubscriptionOnly = row.SubscriptionOnly ?? legacy.SubscriptionOnly };
+        }
         var template = row.TemplateRevision is null ? CentExamJson.Read<CustomLayout>(row.DefinitionJson).Template : null;
         if (template is not null && row.ExamKind is { } kind) template = template with { Kind = kind };
         return new(row.Title, row.DurationMinutes, null, template,
@@ -155,7 +158,8 @@ internal static class CentAdminExamDrafts
         string Topic = "", string Difficulty = "medium", Guid? SourceSectionId = null, string? ImageFile = null);
     internal sealed record Selection(string SubjectId, Guid[] QuestionIds);
     internal sealed record Input(Guid RequestId, int? Revision, string Label, string Kind, int TemplateRevision, Selection[] Sections);
-    internal sealed record PriceInput(int Revision, long PriceRial, long? DiscountPriceRial, bool SubscriptionOnly);
+    internal sealed record PriceInput(int Revision, long PriceRial, long? DiscountPriceRial, bool SubscriptionOnly,
+        bool PackageOnly = false);
     internal sealed record QuestionEdit(string Scope, Guid? CopyId, string Text, string[] Options,
         int CorrectAnswer, string Explanation, string? ExamId, int? Revision, QuestionImageInput? Image = null);
 
@@ -184,6 +188,7 @@ internal static class CentAdminExamDrafts
         drafts.MapPut("/{id}", (string id, Input input, ClaimsPrincipal actor, CentDbContext db, CancellationToken ct) =>
             Save(id, input, false, actor, db, ct));
         drafts.MapPost("/{id}/publish", Publish);
+        drafts.MapPut("/{id}/pricing", UpdateSimulatorPricing);
         drafts.MapPost("/{id}/archive", Archive);
         drafts.MapPost("/{id}/unarchive", Unarchive);
         drafts.MapPut("/questions/{id:guid}", EditQuestion);
@@ -534,6 +539,11 @@ internal static class CentAdminExamDrafts
             row = new CentExamVersion { Id = id, ConfigurationRevision = id };
             db.ExamVersions.Add(row);
         } else {
+            var previous = ReadDraft(row);
+            var price = StorePrice(row, previous);
+            draft = draft with { SubscriptionOnly = previous.SubscriptionOnly };
+            row.StorePriceRial = price.Price;
+            row.StoreDiscountPriceRial = price.Discount;
             row.Revision++;
         }
         SetDraftDefinition(row, draft);
@@ -554,12 +564,12 @@ internal static class CentAdminExamDrafts
     {
         await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct);
         var row = await Find(id, db, ct);
-        if (row.Status == "PUBLISHED") return Results.Ok(new { row.Id, row.Status });
+        if (row.Status == "PUBLISHED") return Results.Ok(new { row.Id, row.Status, row.Revision });
         if (row.Status != "DRAFT" || row.Revision != input.Revision) throw Conflict();
         if ((row.ExamKind ?? ReadDraft(row).Template?.Kind) == "diagnostic" &&
             await FindActiveDiagnostic(db, ct) is not null) throw ActiveDiagnosticConflict();
-        ValidatePrice(input.PriceRial, input.DiscountPriceRial, input.SubscriptionOnly);
         var draft = await LoadDraft(row, db, ct);
+        ValidateAccess(input, draft.Template?.Kind);
         CentModule.Check(draft.Template is { Sections.Length: > 0 } && draft.Template.Sections.All(s => s.QuestionCount > 0),
             "ابتدا برای هر بخش آزمون سؤال انتخاب کنید.", 409);
         var template = draft.Template!;
@@ -568,8 +578,7 @@ internal static class CentAdminExamDrafts
         SetDraftDefinition(row, draft with { SubscriptionOnly = input.SubscriptionOnly });
         await ReplaceSections(db, id, template, defaults: false, ct);
         await ReplaceLinks(db, id, checkedDraft.Questions!, ct);
-        row.StorePriceRial = input.PriceRial;
-        row.StoreDiscountPriceRial = input.DiscountPriceRial;
+        SetPricing(row, input);
         await SetProduct(db, id, draft.Label, input.PriceRial, input.DiscountPriceRial, ct);
         row.Status = "PUBLISHED";
         row.AvailableForNewStarts = true;
@@ -580,7 +589,39 @@ internal static class CentAdminExamDrafts
             throw ActiveDiagnosticConflict();
         }
         await tx.CommitAsync(ct);
-        return Results.Ok(new { row.Id, row.Status });
+        return Results.Ok(new { row.Id, row.Status, row.Revision });
+    }
+
+    private static async Task<IResult> UpdateSimulatorPricing(string id, PriceInput input, ClaimsPrincipal actor,
+        CentDbContext db, CancellationToken ct)
+    {
+        var row = await Find(id, db, ct);
+        if (row.Status is not ("DRAFT" or "PUBLISHED") || row.Revision != input.Revision) throw Conflict();
+        var draft = ReadDraft(row);
+        var kind = row.ExamKind ?? draft.Template?.Kind;
+        CentModule.Check(kind == "simulator" && HasProductId(id), "این آزمون قابل قیمت‌گذاری نیست.", 409);
+        ValidateAccess(input, kind);
+        if (row.Status == "PUBLISHED")
+            await SetProduct(db, id, draft.Label, input.PriceRial, input.DiscountPriceRial, ct);
+        SetPricing(row, input);
+        row.Revision++;
+        await SaveChange(db, actor, "UPDATE_SIMULATOR_ACCESS", ct);
+        return Results.Ok(new { row.Revision });
+    }
+
+    private static void ValidateAccess(PriceInput input, string? kind)
+    {
+        CentModule.Check(!input.PackageOnly || (kind == "simulator" && !input.SubscriptionOnly),
+            "روش دسترسی آزمون معتبر نیست.");
+        ValidatePrice(input.PriceRial, input.DiscountPriceRial, input.SubscriptionOnly || input.PackageOnly);
+    }
+
+    private static void SetPricing(CentExamVersion row, PriceInput input)
+    {
+        row.StorePriceRial = input.PriceRial;
+        row.StoreDiscountPriceRial = input.DiscountPriceRial;
+        row.SubscriptionOnly = input.SubscriptionOnly;
+        row.PackageOnly = input.PackageOnly;
     }
 
     internal static void ValidatePrice(long price, long? discount, bool restricted) =>

@@ -186,6 +186,10 @@ public static class CentAdminConsole
         admin.MapGet("/assessments/{id}", async (string id, CentDbContext db, CancellationToken ct) => {
             var version = await db.ExamVersions.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id && x.Status != Exams.CentAdminExamDrafts.TemplateStatus, ct); CentModule.Check(version is not null, "نسخه آزمون پیدا نشد.", 404);
             var draft = Exams.CentAdminExamDrafts.IsCustom(id) ? await Exams.CentAdminExamDrafts.LoadDraft(version!, db, ct) : null;
+            if (draft is not null) {
+                var price = Exams.CentAdminExamDrafts.StorePrice(version!, draft);
+                draft = draft with { PriceRial = price.Price, DiscountPriceRial = price.Discount };
+            }
             var definition = draft is null ? Exams.CentExamJson.Read<Exams.ExamDefinition>(version!.DefinitionJson) : null;
             var release = definition?.ContentReleaseId is { } releaseId
                 ? await db.ExamContentReleases.AsNoTracking().Include(r => r.Questions)

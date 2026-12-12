@@ -27,7 +27,8 @@ public static class CentExamIntegrity
                     throw new InvalidOperationException("A published definition cannot become an editable draft or an active archive.");
                 if (entry.State == EntityState.Deleted || entry.Properties.Any(p => p.IsModified && !Equals(p.CurrentValue, p.OriginalValue) && p.Metadata.Name is not
                     (nameof(CentExamVersion.Status) or nameof(CentExamVersion.AvailableForNewStarts) or nameof(CentExamVersion.Revision) or
-                     nameof(CentExamVersion.StorePriceRial) or nameof(CentExamVersion.StoreDiscountPriceRial) or nameof(CentExamVersion.PackageOnly))))
+                     nameof(CentExamVersion.StorePriceRial) or nameof(CentExamVersion.StoreDiscountPriceRial) or
+                     nameof(CentExamVersion.SubscriptionOnly) or nameof(CentExamVersion.PackageOnly))))
                     throw new InvalidOperationException("Published exam definitions cannot be rewritten.");
             }
             if (entry.Entity is CentMockAttempt) {

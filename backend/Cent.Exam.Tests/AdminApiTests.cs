@@ -89,6 +89,55 @@ public sealed partial class AdminApiTests
     }
 
     [Fact]
+    public async Task Simulator_access_can_be_edited_before_and_after_publication()
+    {
+        await using var f = await Host.Create(examsEnabled: true);
+        const string admin = "/api/cent/v1/admin";
+        const string drafts = admin + "/assessment-drafts";
+        var question = new CentQuestion { Subject = "math", Kind = "simulator", Text = "Sample", OptionsJson = """["A","B","C"]""" };
+        await f.WithDb(async db => {
+            db.AddRange(new CentCourse { Code = "math", Title = "Math" }, question);
+            await db.SaveChangesAsync();
+        });
+        f.As("ExamManager");
+        (await f.Client.PutAsJsonAsync(admin + "/assessment-templates/simulator", new {
+            kind = "simulator", revision = 0, sections = new[] { new { subjectId = "math", questionCount = 1, durationMinutes = 10 } }
+        })).EnsureSuccessStatusCode();
+        var requestId = Guid.NewGuid();
+        var input = new {
+            requestId, revision = 1, label = "Simulator", kind = "simulator", templateRevision = 1,
+            sections = new[] { new { subjectId = "math", questionIds = new[] { question.Id } } }
+        };
+        var id = (await Json(await f.Client.PostAsJsonAsync(drafts, input))).GetProperty("id").GetString();
+        var path = $"{drafts}/{id}";
+        var subscription = new { revision = 1, priceRial = 0, discountPriceRial = (int?)null, subscriptionOnly = true };
+        var priced = await Json(await f.Client.PutAsJsonAsync(path + "/pricing", subscription));
+        Assert.Equal(2, priced.GetProperty("revision").GetInt32());
+        (await f.Client.PutAsJsonAsync(path, input with { revision = 2, label = "Renamed simulator" })).EnsureSuccessStatusCode();
+        var detail = await Json(await f.Client.GetAsync($"{admin}/assessments/{id}"));
+        Assert.True(detail.GetProperty("draft").GetProperty("subscriptionOnly").GetBoolean());
+        (await f.Client.PostAsJsonAsync(path + "/publish", subscription with { revision = 3 })).EnsureSuccessStatusCode();
+
+        var paid = subscription with { revision = 4, priceRial = 200_000, discountPriceRial = 150_000, subscriptionOnly = false };
+        var updated = await Json(await f.Client.PutAsJsonAsync(path + "/pricing", paid));
+        Assert.Equal(5, updated.GetProperty("revision").GetInt32());
+        Assert.Equal(HttpStatusCode.Conflict, (await f.Client.PutAsJsonAsync(path + "/pricing", paid)).StatusCode);
+        detail = await Json(await f.Client.GetAsync($"{admin}/assessments/{id}"));
+        Assert.Equal("PUBLISHED", detail.GetProperty("version").GetProperty("status").GetString());
+        var draft = detail.GetProperty("draft");
+        Assert.False(draft.GetProperty("subscriptionOnly").GetBoolean());
+        Assert.Equal(150_000, draft.GetProperty("discountPriceRial").GetInt32());
+        Assert.Equal(question.Id, draft.GetProperty("questions")[0].GetProperty("id").GetGuid());
+        await f.WithDb(async db => {
+            var product = await db.Products.SingleAsync(p => p.Id == requestId);
+            Assert.True(product.Active);
+            Assert.Equal(150_000, product.PriceRial);
+        });
+        (await f.Client.PutAsJsonAsync(path + "/pricing", subscription with { revision = 5, subscriptionOnly = false })).EnsureSuccessStatusCode();
+        await f.WithDb(async db => Assert.False((await db.Products.SingleAsync(p => p.Id == requestId)).Active));
+    }
+
+    [Fact]
     public async Task Admin_must_archive_the_active_diagnostic_before_adding_or_publishing_another()
     {
         await using var f = await Host.Create(examsEnabled: true);
