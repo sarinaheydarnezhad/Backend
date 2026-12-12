@@ -367,7 +367,7 @@ public sealed class SubjectCommerceTests
     [InlineData(false, false)]
     [InlineData(true, true)]
     [InlineData(false, true)]
-    public async Task Package_grants_one_attempt_for_its_frozen_simulator(bool includesCourse, bool free)
+    public async Task Package_allows_repeat_attempts_and_keeps_each_result(bool includesCourse, bool free)
     {
         await using var f = await Fixture.Create();
         var id = "custom-" + Guid.NewGuid().ToString("N");
@@ -437,16 +437,27 @@ public sealed class SubjectCommerceTests
         Assert.NotNull(credit.ExpiresAtUtc);
         Assert.Equal(includesCourse, await access.HasSubject(f.Owner.Id, "math", default));
         Assert.False(await IsLocked(f.Owner.Id));
-        var examRequest = request with { RequestId = credit.Id };
-        var started = await service.Start(f.Owner.Id, examRequest, default);
+        var started = await service.Start(f.Owner.Id, request, default);
         Assert.True(started.Created);
-        Assert.False((await service.Start(f.Owner.Id, examRequest, default)).Created);
-        Assert.Equal(1, await f.Db.Attempts.CountAsync(attempt => attempt.RequestId == credit.Id));
-        Assert.True(await IsLocked(f.Owner.Id));
-        Assert.Equal("exam_payment_required", (await Assert.ThrowsAsync<CentException>(() =>
-            service.Start(f.Owner.Id, request, default))).Code);
+        Assert.False((await service.Start(f.Owner.Id, request, default)).Created);
+        Assert.False(await IsLocked(f.Owner.Id));
+        var next = request with { RequestId = Guid.NewGuid() };
+        Assert.Equal("exam_attempt_active", (await Assert.ThrowsAsync<CentException>(() =>
+            service.Start(f.Owner.Id, next, default))).Code);
         var attemptId = AsJson(started.State).GetProperty("attemptId").GetGuid();
+        clock.Now = clock.Now.AddHours(1);
+        Assert.True(AsJson(await service.Result(f.Owner.Id, attemptId, default)).GetProperty("canReview").GetBoolean());
+        var retake = next with { RetakeOf = attemptId };
+        var restarted = await service.Start(f.Owner.Id, retake, default);
+        Assert.True(restarted.Created);
+        Assert.False((await service.Start(f.Owner.Id, retake, default)).Created);
+        var retakeId = AsJson(restarted.State).GetProperty("attemptId").GetGuid();
+        Assert.NotEqual(attemptId, retakeId);
         clock.Now = new DateTimeOffset(credit.ExpiresAtUtc!.Value, TimeSpan.Zero).AddDays(1);
+        Assert.True(await IsLocked(f.Owner.Id));
+        Assert.True(AsJson(await service.Result(f.Owner.Id, retakeId, default)).GetProperty("canReview").GetBoolean());
+        Assert.Equal("exam_payment_required", (await Assert.ThrowsAsync<CentException>(() =>
+            service.Start(f.Owner.Id, retake with { RequestId = Guid.NewGuid(), RetakeOf = retakeId }, default))).Code);
         Assert.True(AsJson(await service.Result(f.Owner.Id, attemptId, default)).GetProperty("canReview").GetBoolean());
         Assert.Single(AsJson(await service.Review(f.Owner.Id, attemptId, default)).GetProperty("questions").EnumerateArray());
     }

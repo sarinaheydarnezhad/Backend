@@ -44,8 +44,8 @@ public sealed class CentExamService(ICentExamStore store, ICentMockAdmission adm
     {
         var rows = await store.Versions(ct);
         var versions = new List<object>();
-        var packageAttempts = owner is { } buyer && rows.Any(v => v.PackageOnly)
-            ? (await store.AvailablePackageAttempts(buyer, ct)).ToHashSet(StringComparer.Ordinal) : [];
+        var packageExams = owner is { } buyer && rows.Any(v => v.PackageOnly)
+            ? (await store.AvailablePackageExams(buyer, ct)).ToHashSet(StringComparer.Ordinal) : [];
         bool? hasSubscription = null;
         foreach (var v in rows.Where(v => v.Status is "PUBLISHED" or "ARCHIVED")) {
             var (d, draft) = await ReadDefinition(v, ct);
@@ -57,7 +57,7 @@ public sealed class CentExamService(ICentExamStore store, ICentMockAdmission adm
             var price = draft is null ? ((long Price, long? Discount)?)null : CentAdminExamDrafts.StorePrice(v, draft);
             versions.Add(new { examVersionId = v.Id, label = d.Label, d.TotalQuestions, d.TotalDurationSeconds,
                 kind = draft?.Template?.Kind, priceRial = price?.Price, discountPriceRial = price?.Discount, subscriptionOnly = draft?.SubscriptionOnly,
-                packageOnly = v.PackageOnly, packageLocked = v.PackageOnly && !packageAttempts.Contains(v.Id),
+                packageOnly = v.PackageOnly, packageLocked = v.PackageOnly && !packageExams.Contains(v.Id),
                 status = v.Status, availableForNewStarts = reason is null, availabilityReason = reason });
         }
         return new { contractVersion = 1, versions };
