@@ -134,7 +134,9 @@ public static class CentContentEndpoints
             }
             var subjectAccess = await (from a in db.Set<CentSubjectAccess>().AsNoTracking() join e in db.Entitlements on a.EntitlementId equals e.Id
                 where a.UserId == userId select new { a.Id, a.SubjectId, a.StartsAt, a.ExpiresAt, revokedAt = a.RevokedAt ?? e.RevokedAt }).ToListAsync(ct);
-            return Results.Ok(new { trainings, documents, progress, notes, entitlements = grants, subjectAccess, hasSubscription, readableTrainingIds = readable, readableDocumentIds = readableDocuments });
+            var packageExamAccess = await Exams.CentExamStore.PackageAccess(db, userId, now.UtcDateTime)
+                .Select(a => new { a.ExamVersionId, a.ExpiresAtUtc }).ToListAsync(ct);
+            return Results.Ok(new { trainings, documents, progress, notes, entitlements = grants, subjectAccess, packageExamAccess, hasSubscription, readableTrainingIds = readable, readableDocumentIds = readableDocuments });
         });
         me.MapGet("/notes", async (ClaimsPrincipal p, CentDbContext db, CancellationToken ct) =>
             Results.Ok(await (from n in db.Notes.AsNoTracking() join d in db.Documents on n.DocumentId equals d.Id

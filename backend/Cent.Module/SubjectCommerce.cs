@@ -41,6 +41,7 @@ public sealed class CentSubjectCommerce(CentDbContext db, CentGateway gateway)
     private async Task<SubjectQuote> QuoteCart(Guid owner, CartSelection[] selections, SubjectCatalogItem[] catalog, CancellationToken ct)
     {
         var items = await CentStorePricing.Resolve(db, selections, catalog, ct);
+        await CheckSimulatorPackages(owner, items, ct);
         var bonus = await CentStorePricing.Bonus(db, ct);
         if (bonus is not null && selections.Any(s => s.IsPackage && s.Id == bonus.PackageId))
             CentModule.Check(!await CentStorePricing.HasReceivedExam(db, owner, bonus.ExamVersionId, ct),
@@ -93,6 +94,16 @@ public sealed class CentSubjectCommerce(CentDbContext db, CentGateway gateway)
         }).ToArray();
         return await SaveQuote(owner, quote with { Id = Guid.NewGuid(), Lines = lines, CodeDiscount = discount,
             DiscountRial = quote.DiscountRial + discount.AmountRial, PayableRial = quote.PayableRial - discount.AmountRial }, ct);
+    }
+
+    private async Task CheckSimulatorPackages(Guid owner, CartQuoteItem[] items, CancellationToken ct)
+    {
+        var packages = items.Where(i => i.SubjectIds.Length == 0 && i.ExamVersionIds is { Length: > 0 }).ToArray();
+        if (packages.Length == 0) return;
+        var active = await Exams.CentExamStore.PackageAccess(db, owner, DateTime.UtcNow)
+            .Select(a => a.ExamVersionId).ToHashSetAsync(ct);
+        CentModule.Check(!packages.Any(p => p.ExamVersionIds!.All(active.Contains)),
+            "به همهٔ آزمون‌های این بسته از قبل دسترسی داری.", 409, "already_owned");
     }
 
     private static async Task CheckCourseNotOwned(CentDbContext db, Guid owner, Guid? trainingId, CancellationToken ct)
@@ -154,6 +165,7 @@ public sealed class CentSubjectCommerce(CentDbContext db, CentGateway gateway)
                 CentModule.Check(q.Lines.All(l => catalog.Any(s => s.SubjectId == l.SubjectId && s.Available &&
                     s.ProductId == l.ProductId && s.ContentReleaseId == l.ContentReleaseId)), "وضعیت درس تغییر کرده؛ دوباره انتخاب کن.", 409, "subject_unavailable");
                 if (q.Items is { } items) {
+                    await CheckSimulatorPackages(owner, items, ct);
                     var current = await CentStorePricing.Resolve(db, items.Select(i => i.Selection).ToArray(), catalog, ct);
                     CentModule.Check(items.Zip(current).All(pair => pair.First.Plan == pair.Second.Plan &&
                         pair.First.SubjectIds.SequenceEqual(pair.Second.SubjectIds) &&

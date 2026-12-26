@@ -396,6 +396,7 @@ public sealed class SubjectCommerceTests
             service.Start(f.Owner.Id, request, default))).Code);
 
         var cart = new CartSelection[] { new(package.Id, 1, true) };
+        var staleQuote = await f.Commerce.QuoteCart(f.Owner.Id, cart, default);
         var quote = await f.Commerce.QuoteCart(f.Owner.Id, cart, default);
         Assert.Equal(free ? 0 : 1000, quote.SubtotalRial);
         Assert.Equal(free ? 0 : 100, quote.DiscountRial);
@@ -437,6 +438,22 @@ public sealed class SubjectCommerceTests
         Assert.NotNull(credit.ExpiresAtUtc);
         Assert.Equal(includesCourse, await access.HasSubject(f.Owner.Id, "math", default));
         Assert.False(await IsLocked(f.Owner.Id));
+        if (!includesCourse) {
+            var bundle = await f.Db.Set<CentRecommendedBundle>().SingleAsync(b => b.Id == package.Id);
+            bundle.Active = true;
+            bundle.ExamVersionIdsJson = JsonSerializer.Serialize(new[] { id });
+            await f.Db.SaveChangesAsync();
+            Assert.Equal("already_owned", (await Assert.ThrowsAsync<CentException>(() =>
+                f.Commerce.QuoteCart(f.Owner.Id, cart, default))).Code);
+            Assert.Equal("already_owned", (await Assert.ThrowsAsync<CentException>(() =>
+                f.Commerce.Checkout(f.Owner.Id, staleQuote.Id, Guid.NewGuid(), false, f.Owner.Email, default))).Code);
+            var expiry = credit.ExpiresAtUtc;
+            credit.ExpiresAtUtc = DateTime.UtcNow.AddSeconds(-1);
+            await f.Db.SaveChangesAsync();
+            await f.Commerce.QuoteCart(f.Owner.Id, cart, default);
+            credit.ExpiresAtUtc = expiry;
+            await f.Db.SaveChangesAsync();
+        }
         var started = await service.Start(f.Owner.Id, request, default);
         Assert.True(started.Created);
         Assert.False((await service.Start(f.Owner.Id, request, default)).Created);

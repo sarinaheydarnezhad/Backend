@@ -88,9 +88,11 @@ public sealed class CentExamStore(CentDbContext db, TimeProvider clock) : ICentE
     public Task<string[]> AvailablePackageExams(Guid owner, CancellationToken ct) =>
         PackageAccess(owner).Select(entry => entry.ExamVersionId).Distinct().ToArrayAsync(ct);
 
-    private IQueryable<CentPackageExamAttempt> PackageAccess(Guid owner)
+    private IQueryable<CentPackageExamAttempt> PackageAccess(Guid owner) =>
+        PackageAccess(db, owner, clock.GetUtcNow().UtcDateTime);
+
+    internal static IQueryable<CentPackageExamAttempt> PackageAccess(CentDbContext db, Guid owner, DateTime nowUtc)
     {
-        var nowUtc = clock.GetUtcNow().UtcDateTime;
         return from entry in db.Set<CentPackageExamAttempt>() join order in db.Orders on entry.OrderId equals order.Id
             join grant in db.Entitlements on order.Id equals grant.OrderId
             where order.UserId == owner && order.Kind == "SUBJECT_ORDER" && order.Status == "PAID"
