@@ -26,26 +26,26 @@ public static class BackupSnapshot
         writer.WriteString("userId", userId);
         writer.WriteString("capturedAtUtc", capturedAtUtc);
         writer.WriteNumber("syncVersion", syncVersion);
-        await WriteRowsAsync(writer, "decks", database.Decks.AsNoTracking().Where(item => item.UserId == userId)
+        await WriteRowsAsync(writer, "decks", database.Decks.AsNoTracking().Where(item => item.UserId == userId && item.CollectionId == null)
             .OrderBy(item => item.Id).Select(item => new
             {
                 item.Id, item.Name, item.Description, item.Language, item.TextAlignment, item.TypographySize, item.ReviewSystem,
                 item.CreatedAtUtc, item.UpdatedAtUtc, item.ArchivedAtUtc, item.SyncVersion
             }), cancellationToken);
-        await WriteRowsAsync(writer, "cards", database.Cards.AsNoTracking().Where(item => item.Deck.UserId == userId)
+        await WriteRowsAsync(writer, "cards", database.Cards.AsNoTracking().Where(item => item.Deck.UserId == userId && item.Deck.CollectionId == null)
             .OrderBy(item => item.Id).Select(item => new
             {
-                item.Id, item.DeckId, item.FrontText, item.Phonetic, item.Category, item.Meaning, item.ExamplesJson,
+                item.Id, item.DeckId, item.FrontText, item.Phonetic, item.Category, item.Meaning, item.Article, item.Plural, item.ExamplesJson,
                 item.CreatedAtUtc, item.UpdatedAtUtc, item.ArchivedAtUtc, item.SyncVersion
             }), cancellationToken);
         await WriteRowsAsync(writer, "reviewStates", database.CardReviewStates.AsNoTracking()
-            .Where(item => item.Card.Deck.UserId == userId).OrderBy(item => item.CardId).Select(item => new
+            .Where(item => item.Card.Deck.UserId == userId && item.Card.Deck.CollectionId == null).OrderBy(item => item.CardId).Select(item => new
             {
                 item.CardId, item.Box, item.SchedulerStateJson, item.DueDate, item.LastReviewedAtUtc, item.ConsecutiveSuccesses,
                 item.TotalReviews, item.TotalSuccesses, item.CreatedAtUtc, item.UpdatedAtUtc, item.SyncVersion
             }), cancellationToken);
         await WriteRowsAsync(writer, "reviewEvents", database.ReviewEvents.AsNoTracking()
-            .Where(item => item.UserId == userId && item.Deck.UserId == userId && item.Card.Deck.UserId == userId)
+            .Where(item => item.UserId == userId && item.Deck.UserId == userId && item.Deck.CollectionId == null && item.Card.Deck.UserId == userId && item.Card.Deck.CollectionId == null)
             .OrderBy(item => item.Id).Select(item => new BackupReviewEvent(
                 item.Id, item.DeckId, item.CardId, item.PreviousBox, item.NewBox, item.Result, item.ReviewedAtUtc,
                 item.StudySessionId, item.CreatedAtUtc,

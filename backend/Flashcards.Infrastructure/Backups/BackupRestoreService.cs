@@ -37,7 +37,7 @@ public sealed class BackupRestoreService(FlashcardsDbContext database, BackupSer
             var existingCards = (await LoadRowsAsync(snapshot.Cards.Select(item => item.Id),
                 identifiers => database.Cards.AsNoTracking().Include(item => item.Deck).Where(item => identifiers.Contains(item.Id)), cancellationToken))
                 .ToDictionary(item => item.Id);
-            if (existingDecks.Values.Any(item => item.UserId != userId) ||
+            if (existingDecks.Values.Any(item => item.UserId != userId || item.CollectionId != null) ||
                 snapshot.Decks.Any(item => existingDecks.TryGetValue(item.Id, out var existing) && existing.ReviewSystem != item.ReviewSystem) ||
                 snapshot.Cards.Any(item => existingCards.TryGetValue(item.Id, out var existing) &&
                     (existing.Deck.UserId != userId || existing.DeckId != item.DeckId)))
@@ -66,7 +66,9 @@ public sealed class BackupRestoreService(FlashcardsDbContext database, BackupSer
             var hasSettings = await database.UserSettings.AnyAsync(item => item.UserId == userId, cancellationToken);
             var settings = hasSettings ? [] : snapshot.Settings;
             await entitlements.EnsureRestoreAllowedAsync(userId, decks.Count(item => item.ArchivedAtUtc is null),
-                cards.Count(item => item.ArchivedAtUtc is null), cancellationToken);
+                cards.Count(item => item.ArchivedAtUtc is null &&
+                    snapshot.Decks.Any(deck => deck.Id == item.DeckId && deck.ArchivedAtUtc == null) &&
+                    (!existingDecks.TryGetValue(item.DeckId, out var existing) || existing.ArchivedAtUtc == null)), cancellationToken);
 
             var deviceId = Guid.NewGuid();
             var now = clock.GetUtcNow();
@@ -98,7 +100,7 @@ public sealed class BackupRestoreService(FlashcardsDbContext database, BackupSer
             {
                 var card = new Card
                 {
-                    Id = saved.Id, DeckId = saved.DeckId, FrontText = saved.FrontText, Meaning = saved.Meaning,
+                    Id = saved.Id, DeckId = saved.DeckId, FrontText = saved.FrontText, Meaning = saved.Meaning, Article = saved.Article, Plural = saved.Plural,
                     Phonetic = saved.Phonetic, Category = saved.Category, ExamplesJson = saved.ExamplesJson,
                     CreatedAtUtc = saved.CreatedAtUtc, UpdatedAtUtc = saved.UpdatedAtUtc, ArchivedAtUtc = saved.ArchivedAtUtc
                 };

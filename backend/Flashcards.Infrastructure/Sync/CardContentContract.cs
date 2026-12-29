@@ -40,6 +40,8 @@ public static class CardContentContract
 
     internal static void Validate(CardPayload card)
     {
+        if (card.Article?.Length > 32 || card.Plural?.Length > 500)
+            throw new SyncException("Invalid article or plural.");
         Require(card.DeckId != Guid.Empty, "deckId");
         Require(Text(card.FrontText, TextUnits, true), "frontText");
         Require(Text(card.Meaning, TextUnits, true), "meaning");

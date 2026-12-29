@@ -3,6 +3,7 @@ namespace Flashcards.Domain;
 public sealed class User
 {
     public Guid Id { get; set; } = Guid.NewGuid();
+    public string LearningAlgorithm { get; private set; } = "leitner";
     public string DisplayName { get; set; } = string.Empty;
     public string? Email { get; set; }
     public string? NormalizedEmail { get; set; }
@@ -61,11 +62,34 @@ public sealed class RefreshToken
     public DateTimeOffset? ConsumedAtUtc { get; set; }
 }
 
+public sealed class Collection
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid? ParentId { get; set; }
+    public string Title { get; set; } = string.Empty;
+    public string CollectionType { get; set; } = "Topic";
+    public string Language { get; set; } = "it";
+    public int SortOrder { get; set; }
+}
+
+public sealed class UserDeck
+{
+    public Guid UserId { get; set; }
+    public Guid DeckId { get; set; }
+    public Deck Deck { get; set; } = null!;
+    public bool IsActive { get; set; } = true;
+    public DateTimeOffset? DeletedAtUtc { get; set; }
+    public DateTimeOffset CreatedAtUtc { get; set; }
+}
+
 public sealed class Deck
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid UserId { get; set; }
     public User User { get; set; } = null!;
+    public Guid? CollectionId { get; set; }
+    public int SortOrder { get; set; }
+    public bool RequiresPlus { get; set; }
     public string Name { get; set; } = string.Empty;
     public string Description { get; set; } = string.Empty;
     public string Language { get; set; } = "en";
@@ -81,10 +105,17 @@ public sealed class Deck
 
 public sealed class Card
 {
+    public string? Language { get; set; }
+    public string? Level { get; set; }
+    public string? SourceReference { get; set; }
+    public byte[]? Image { get; set; }
+    public string? ImageContentType { get; set; }
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid DeckId { get; set; }
     public Deck Deck { get; set; } = null!;
     public string FrontText { get; set; } = string.Empty;
+    public string? Article { get; set; }
+    public string? Plural { get; set; }
     public string? Phonetic { get; set; }
     public string? Category { get; set; }
     public string Meaning { get; set; } = string.Empty;
@@ -94,6 +125,13 @@ public sealed class Card
     public DateTimeOffset? ArchivedAtUtc { get; set; }
     public long SyncVersion { get; set; }
     public CardReviewState? ReviewState { get; set; }
+}
+
+public sealed class LibraryProgress
+{
+    public Guid UserId { get; set; }
+    public Guid CardId { get; set; }
+    public string StateJson { get; set; } = string.Empty;
 }
 
 public sealed class CardReviewState

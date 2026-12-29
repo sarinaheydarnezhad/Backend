@@ -32,7 +32,12 @@ public sealed record SyncPullChange(
     JsonElement Payload);
 
 public sealed record SyncPullResponse(long Cursor, long LatestVersion, bool HasMore, IReadOnlyList<SyncPullChange> Changes,
-    IReadOnlyList<ReviewCheckpoint>? ReviewCheckpoints = null, int SchedulingContractVersion = 2);
+    IReadOnlyList<ReviewCheckpoint>? ReviewCheckpoints = null, int SchedulingContractVersion = 2,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<LibraryReviewSource>? LibrarySources = null);
+
+public sealed record LibraryReviewSource(Guid CardId, Guid DeckId, Guid CollectionId, string DeckName,
+    string Language, string ReviewSystem, string FrontText, string Meaning, string? Article, string? Plural,
+    string? Phonetic, string? Category, string ExamplesJson);
 
 // Captured under the same per-user head lock as ThroughVersion; it covers every earlier server event.
 public sealed record ReviewCheckpoint(Guid CardId, long ThroughVersion, ReviewStatePayload State);
@@ -53,7 +58,7 @@ public sealed class SyncException(string message, SyncConflict? conflict = null,
 public sealed record DeckPayload(string Name, string Description, string Language, string TextAlignment, string TypographySize,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ReviewSystem = null);
 
-public sealed record CardPayload(Guid DeckId, string FrontText, string Meaning, string? Phonetic, string? Category, JsonElement Examples);
+public sealed record CardPayload(Guid DeckId, string FrontText, string Meaning, string? Phonetic, string? Category, JsonElement Examples, string? Article = null, string? Plural = null);
 
 public sealed record ReviewStatePayload(int Box, DateOnly DueDate, DateTimeOffset? LastReviewedAtUtc,
     int ConsecutiveSuccesses, int TotalReviews, int TotalSuccesses,

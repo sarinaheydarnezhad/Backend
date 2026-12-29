@@ -25,20 +25,17 @@ public sealed class EntitlementService(FlashcardsDbContext database, PlanCatalog
         var status = EffectiveStatus(subscription, now);
         var plan = subscription is null ? null : catalog.Find(subscription.Plan);
         var active = status == "Active" && plan?.Limits is not null && plan.Features is not null;
-        var usage = await UsageAsync(userId, cancellationToken);
+        var usage = await UsageAsync(userId, active, cancellationToken);
         var entitlements = new EntitlementResponse(active ? plan!.Plan : "Free", active,
             subscription?.StartsAtUtc, subscription?.ExpiresAtUtc, active ? plan!.Features! : PlanCatalog.FreeFeatures,
             active ? plan!.Limits! : PlanCatalog.FreeLimits, false, false,
-            usage.Decks <= PlanCatalog.FreeLimits.Decks && usage.Cards <= PlanCatalog.FreeLimits.Cards, usage, now);
+            usage.Cards <= PlanCatalog.FreeLimits.Cards, usage, now);
         return new SubscriptionResponse(subscription is null ? null : new SubscriptionInfo(subscription.Id,
             subscription.Plan.ToString(), subscription.Status.ToString(), status!, subscription.StartsAtUtc,
             subscription.ExpiresAtUtc, subscription.CreatedAtUtc, subscription.UpdatedAtUtc), entitlements);
     }
 
-    public async Task EnsureDeckCreationAllowedAsync(Guid userId, CancellationToken cancellationToken = default)
-    {
-        await EnsureAllowedAsync(userId, "deck", cancellationToken);
-    }
+    public Task EnsureDeckCreationAllowedAsync(Guid userId, CancellationToken cancellationToken = default) => Task.CompletedTask;
 
     public async Task EnsureCardCreationAllowedAsync(Guid userId, CancellationToken cancellationToken = default)
     {
@@ -52,7 +49,7 @@ public sealed class EntitlementService(FlashcardsDbContext database, PlanCatalog
     {
         if (addedDecks == 0 && addedCards == 0) return;
         var limits = await EffectiveLimitsAsync(userId, cancellationToken);
-        var usage = await UsageAsync(userId, cancellationToken);
+        var usage = await UsageAsync(userId, limits.Cards == null, cancellationToken);
         if (addedDecks > 0 && limits.Decks is int maximumDecks && usage.Decks + addedDecks > maximumDecks)
             throw new FreeTierLimitException("free_tier_deck_limit", "Restoring these decks would exceed your active deck limit. Existing data is preserved.", limits, usage);
         if (addedCards > 0 && limits.Cards is int maximumCards && usage.Cards + addedCards > maximumCards)
@@ -71,7 +68,7 @@ public sealed class EntitlementService(FlashcardsDbContext database, PlanCatalog
     {
         var limits = await EffectiveLimitsAsync(userId, cancellationToken);
         if (limits.Decks is null && limits.Cards is null) return;
-        var usage = await UsageAsync(userId, cancellationToken);
+        var usage = await UsageAsync(userId, limits.Cards == null, cancellationToken);
         EnsureUsageAllowed(limits, usage, operation);
     }
 
@@ -83,7 +80,7 @@ public sealed class EntitlementService(FlashcardsDbContext database, PlanCatalog
             throw new FreeTierLimitException("free_tier_deck_limit", $"The free plan allows {deckMaximum} active deck. Existing data is preserved.", limits, usage);
         if ((limits.Decks is int decks && usage.Decks > decks) || (limits.Cards is int cards && usage.Cards > cards))
             throw new FreeTierLimitException("free_tier_dataset_limit",
-                "Your data exceeds the free plan limits: 1 active deck and 50 active cards. Study and new content require Plus or explicitly reducing active data. Viewing, exporting and editing remain available.", limits, usage);
+                "Your data exceeds the free plan limits: 120 active cards. Study and new content require Plus or explicitly reducing active data. Viewing, exporting and editing remain available.", limits, usage);
     }
 
     private Task<Subscription?> ActiveRowAsync(Guid userId, CancellationToken cancellationToken) =>
@@ -97,12 +94,15 @@ public sealed class EntitlementService(FlashcardsDbContext database, PlanCatalog
             : PlanCatalog.FreeLimits;
     }
 
-    private async Task<LearningUsage> UsageAsync(Guid userId, CancellationToken cancellationToken) =>
+    private async Task<LearningUsage> UsageAsync(Guid userId, bool plus, CancellationToken cancellationToken)
+    {
+        return
         await database.Users.AsNoTracking().Where(item => item.Id == userId)
             .Select(item => new LearningUsage(
-                database.Decks.Count(deck => deck.UserId == userId && deck.ArchivedAtUtc == null),
-                database.Cards.Count(card => card.Deck.UserId == userId && card.ArchivedAtUtc == null)))
+                database.UserDecks.Count(deck => deck.UserId == userId && deck.IsActive && deck.DeletedAtUtc == null && (plus || !deck.Deck.RequiresPlus)),
+                database.Cards.Count(card => card.ArchivedAtUtc == null && database.UserDecks.Any(deck => deck.DeckId == card.DeckId && deck.UserId == userId && deck.IsActive && deck.DeletedAtUtc == null && (plus || !deck.Deck.RequiresPlus)))))
             .SingleOrDefaultAsync(cancellationToken) ?? new LearningUsage(0, 0);
+    }
 
     private static string? EffectiveStatus(Subscription? subscription, DateTimeOffset now)
     {

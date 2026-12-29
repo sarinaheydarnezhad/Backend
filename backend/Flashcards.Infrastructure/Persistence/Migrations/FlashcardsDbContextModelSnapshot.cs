@@ -17,7 +17,7 @@ namespace Flashcards.Infrastructure.Persistence.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.13")
+                .HasAnnotation("ProductVersion", "10.0.11")
                 .HasAnnotation("Relational:MaxIdentifierLength", 128);
 
             SqlServerModelBuilderExtensions.UseIdentityColumns(modelBuilder);
@@ -59,6 +59,10 @@ namespace Flashcards.Infrastructure.Persistence.Migrations
                     b.Property<DateTimeOffset?>("ArchivedAtUtc")
                         .HasColumnType("datetimeoffset");
 
+                    b.Property<string>("Article")
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
                     b.Property<string>("Category")
                         .HasMaxLength(120)
                         .HasColumnType("nvarchar(120)");
@@ -78,6 +82,24 @@ namespace Flashcards.Infrastructure.Persistence.Migrations
                         .HasMaxLength(4000)
                         .HasColumnType("nvarchar(4000)");
 
+                    b.Property<byte[]>("Image")
+                        .HasColumnType("varbinary(max)");
+
+                    b.Property<string>("ImageContentType")
+                        .HasMaxLength(32)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(32)");
+
+                    b.Property<string>("Language")
+                        .HasMaxLength(35)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(35)");
+
+                    b.Property<string>("Level")
+                        .HasMaxLength(2)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(2)");
+
                     b.Property<string>("Meaning")
                         .IsRequired()
                         .HasMaxLength(4000)
@@ -86,6 +108,14 @@ namespace Flashcards.Infrastructure.Persistence.Migrations
                     b.Property<string>("Phonetic")
                         .HasMaxLength(500)
                         .HasColumnType("nvarchar(500)");
+
+                    b.Property<string>("Plural")
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.Property<string>("SourceReference")
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)");
 
                     b.Property<long>("SyncVersion")
                         .ValueGeneratedOnAdd()
@@ -158,6 +188,49 @@ namespace Flashcards.Infrastructure.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Flashcards.Domain.Collection", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("CollectionType")
+                        .IsRequired()
+                        .HasMaxLength(8)
+                        .HasColumnType("nvarchar(8)");
+
+                    b.Property<string>("Language")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<Guid?>("ParentId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("SortOrder")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ParentId", "SortOrder");
+
+                    b.ToTable("Collections", null, t =>
+                        {
+                            t.HasTrigger("TR_Collections_Hierarchy");
+
+                            t.HasCheckConstraint("CK_Collections_Parent", "[Id] <> [ParentId]");
+
+                            t.HasCheckConstraint("CK_Collections_Type", "[CollectionType] IN ('Book','Topic')");
+                        });
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
+                });
+
             modelBuilder.Entity("Flashcards.Domain.Deck", b =>
                 {
                     b.Property<Guid>("Id")
@@ -166,6 +239,9 @@ namespace Flashcards.Infrastructure.Persistence.Migrations
 
                     b.Property<DateTimeOffset?>("ArchivedAtUtc")
                         .HasColumnType("datetimeoffset");
+
+                    b.Property<Guid?>("CollectionId")
+                        .HasColumnType("uniqueidentifier");
 
                     b.Property<DateTimeOffset>("CreatedAtUtc")
                         .HasColumnType("datetimeoffset(7)");
@@ -186,6 +262,9 @@ namespace Flashcards.Infrastructure.Persistence.Migrations
                         .HasMaxLength(120)
                         .HasColumnType("nvarchar(120)");
 
+                    b.Property<bool>("RequiresPlus")
+                        .HasColumnType("bit");
+
                     b.Property<string>("ReviewSystem")
                         .IsRequired()
                         .ValueGeneratedOnAdd()
@@ -193,6 +272,9 @@ namespace Flashcards.Infrastructure.Persistence.Migrations
                         .IsUnicode(false)
                         .HasColumnType("varchar(16)")
                         .HasDefaultValue("leitner");
+
+                    b.Property<int>("SortOrder")
+                        .HasColumnType("int");
 
                     b.Property<long>("SyncVersion")
                         .ValueGeneratedOnAdd()
@@ -219,6 +301,8 @@ namespace Flashcards.Infrastructure.Persistence.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("CollectionId", "SortOrder");
+
                     b.HasIndex("UserId", "ArchivedAtUtc", "Name");
 
                     b.HasIndex("UserId", "UpdatedAtUtc", "Id");
@@ -229,6 +313,25 @@ namespace Flashcards.Infrastructure.Persistence.Migrations
 
                             t.HasCheckConstraint("CK_Decks_TypographySize", "[TypographySize] IN ('small', 'medium', 'large')");
                         });
+                });
+
+            modelBuilder.Entity("Flashcards.Domain.LibraryProgress", b =>
+                {
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("CardId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("StateJson")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.HasKey("UserId", "CardId");
+
+                    b.HasIndex("CardId");
+
+                    b.ToTable("LibraryProgress", (string)null);
                 });
 
             modelBuilder.Entity("Flashcards.Domain.MyketOrder", b =>
@@ -619,6 +722,13 @@ namespace Flashcards.Infrastructure.Persistence.Migrations
                         .IsUnicode(false)
                         .HasColumnType("varchar(255)");
 
+                    b.Property<string>("LearningAlgorithm")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)")
+                        .HasDefaultValue("leitner");
+
                     b.Property<string>("NormalizedEmail")
                         .HasMaxLength(256)
                         .HasColumnType("nvarchar(256)");
@@ -740,6 +850,30 @@ namespace Flashcards.Infrastructure.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Flashcards.Domain.UserDeck", b =>
+                {
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("DeckId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<DateTimeOffset?>("DeletedAtUtc")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("bit");
+
+                    b.HasKey("UserId", "DeckId");
+
+                    b.HasIndex("DeckId");
+
+                    b.ToTable("UserDecks");
+                });
+
             modelBuilder.Entity("Flashcards.Domain.UserSettings", b =>
                 {
                     b.Property<Guid>("UserId")
@@ -835,8 +969,21 @@ namespace Flashcards.Infrastructure.Persistence.Migrations
                     b.Navigation("Card");
                 });
 
+            modelBuilder.Entity("Flashcards.Domain.Collection", b =>
+                {
+                    b.HasOne("Flashcards.Domain.Collection", null)
+                        .WithMany()
+                        .HasForeignKey("ParentId")
+                        .OnDelete(DeleteBehavior.NoAction);
+                });
+
             modelBuilder.Entity("Flashcards.Domain.Deck", b =>
                 {
+                    b.HasOne("Flashcards.Domain.Collection", null)
+                        .WithMany()
+                        .HasForeignKey("CollectionId")
+                        .OnDelete(DeleteBehavior.NoAction);
+
                     b.HasOne("Flashcards.Domain.User", "User")
                         .WithMany("Decks")
                         .HasForeignKey("UserId")
@@ -844,6 +991,21 @@ namespace Flashcards.Infrastructure.Persistence.Migrations
                         .IsRequired();
 
                     b.Navigation("User");
+                });
+
+            modelBuilder.Entity("Flashcards.Domain.LibraryProgress", b =>
+                {
+                    b.HasOne("Flashcards.Domain.Card", null)
+                        .WithMany()
+                        .HasForeignKey("CardId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired();
+
+                    b.HasOne("Flashcards.Domain.User", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("Flashcards.Domain.MyketOrder", b =>
@@ -942,6 +1104,23 @@ namespace Flashcards.Infrastructure.Persistence.Migrations
                         .IsRequired();
 
                     b.Navigation("User");
+                });
+
+            modelBuilder.Entity("Flashcards.Domain.UserDeck", b =>
+                {
+                    b.HasOne("Flashcards.Domain.Deck", "Deck")
+                        .WithMany()
+                        .HasForeignKey("DeckId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired();
+
+                    b.HasOne("Flashcards.Domain.User", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired();
+
+                    b.Navigation("Deck");
                 });
 
             modelBuilder.Entity("Flashcards.Domain.UserSettings", b =>

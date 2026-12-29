@@ -13,8 +13,8 @@ public sealed record PlanCatalogResponse(string Currency, bool PurchaseSupported
 public sealed class PlanCatalog(MyketSettings? myket = null)
 {
     public bool PurchaseSupported => myket?.IsConfigured == true;
-    public static readonly PlanLimits FreeLimits = new(1, 50);
-    public static readonly PlanFeatures FreeFeatures = new(false, false);
+    public static readonly PlanLimits FreeLimits = new(null, 120);
+    public static readonly PlanFeatures FreeFeatures = new(true, false);
     private static readonly PlanDefinition Plus = new("Plus", false, "payment_provider_not_configured",
         new PlanLimits(null, null), new PlanFeatures(true, true), Array.AsReadOnly(new[]
         {

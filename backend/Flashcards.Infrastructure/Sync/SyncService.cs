@@ -165,12 +165,26 @@ public sealed class SyncService(FlashcardsDbContext database, EntitlementService
         var cardIds = changes.Where(item => item.EntityType is "card" or "reviewState" or "reviewEvent")
             .Select(item => item.EntityType == "reviewEvent" ? item.Payload.GetProperty("cardId").GetGuid() : item.EntityId).Distinct().ToArray();
         var states = await database.CardReviewStates.AsNoTracking()
-            .Where(item => cardIds.Contains(item.CardId) && item.Card.Deck.UserId == userId).ToListAsync(cancellationToken);
+            .Where(item => cardIds.Contains(item.CardId) && item.Card.Deck.UserId == userId && item.Card.Deck.CollectionId == null).ToListAsync(cancellationToken);
         var checkpoints = states.Select(item => new ReviewCheckpoint(item.CardId, latest, new ReviewStatePayload(
             item.Box, item.DueDate, item.LastReviewedAtUtc, item.ConsecutiveSuccesses, item.TotalReviews, item.TotalSuccesses,
             SchedulerSync.Read<SchedulerStatePayload>(item.SchedulerStateJson)))).ToList();
+        var library = await database.LibraryStates.AsNoTracking()
+            .Where(item => item.UserId == userId && cardIds.Contains(item.CardId)).ToListAsync(cancellationToken);
+        checkpoints.AddRange(library.Select(item => new ReviewCheckpoint(item.CardId, latest,
+            JsonSerializer.Deserialize<ReviewStatePayload>(item.StateJson, SyncValidator.JsonOptions)!)));
+        // A fresh device needs the source before applying the first review checkpoint.
+        // Historical sources are installed as archived until the account refreshes its memberships.
+        var sourceIds = library.Select(item => item.CardId).ToArray();
+        var algorithm = sourceIds.Length == 0 ? null : await database.Users.Where(u => u.Id == userId)
+            .Select(u => u.LearningAlgorithm).SingleAsync(cancellationToken);
+        var sources = await database.Cards.AsNoTracking().Where(c => sourceIds.Contains(c.Id) && c.Deck.CollectionId != null)
+            .Select(c => new LibraryReviewSource(c.Id, c.DeckId, c.Deck.CollectionId!.Value, c.Deck.Name,
+                c.Deck.Language, algorithm!, c.FrontText, c.Meaning, c.Article, c.Plural,
+                c.Phonetic, c.Category, c.ExamplesJson)).ToListAsync(cancellationToken);
         await readTransaction.CommitAsync(cancellationToken);
-        return new SyncPullResponse(nextCursor, latest, nextCursor < latest, changes, checkpoints);
+        return new SyncPullResponse(nextCursor, latest, nextCursor < latest, changes, checkpoints,
+            LibrarySources: sources.Count == 0 ? null : sources);
     }
 
     private async Task<string> ApplyAsync(Guid userId, ValidatedSyncChange validated, long version, CancellationToken cancellationToken)
@@ -181,34 +195,46 @@ public sealed class SyncService(FlashcardsDbContext database, EntitlementService
             case "deck":
             {
                 var deck = await database.Decks.SingleOrDefaultAsync(item => item.Id == change.EntityId, cancellationToken);
-                if (deck is not null && deck.UserId != userId)
+                if (deck is not null && (deck.UserId != userId || deck.CollectionId != null))
                     throw new SyncException("Entity ID is unavailable.", new SyncConflict("deck", change.EntityId, change.ExpectedVersion, 0, null, ClientPayload(change)));
                 if (deck is null)
                 {
                     if (change.Operation != "upsert" || change.ExpectedVersion != 0)
                         throw await ConflictAsync(userId, change, 0, null, cancellationToken);
-                    await entitlements.EnsureDeckCreationAllowedAsync(userId, cancellationToken);
-                    deck = new Deck { Id = change.EntityId, UserId = userId };
+
+                    var algorithm = await database.Users.Where(item => item.Id == userId)
+                        .Select(item => item.LearningAlgorithm).SingleAsync(cancellationToken);
+                    deck = new Deck { Id = change.EntityId, UserId = userId, ReviewSystem = algorithm };
                     database.Decks.Add(deck);
                 }
                 else if (deck.SyncVersion == 0 || deck.SyncVersion != change.ExpectedVersion ||
-                         deck.ArchivedAtUtc is not null)
+                         (deck.ArchivedAtUtc is not null && change.Operation != "upsert"))
                     throw await ConflictAsync(userId, change, deck.SyncVersion, DeckSnapshot(deck), cancellationToken);
 
-                if (change.Operation == "archive") deck.ArchivedAtUtc = DateTimeOffset.UtcNow;
+                if (change.Operation == "archive")
+                {
+                    var membership = await database.UserDecks.SingleAsync(item => item.UserId == userId && item.DeckId == deck.Id, cancellationToken);
+                    membership.IsActive = false;
+                    membership.DeletedAtUtc = deck.ArchivedAtUtc = DateTimeOffset.UtcNow;
+                }
                 else
                 {
                     var payload = (DeckPayload)validated.Payload!;
-                    if (payload.ReviewSystem is not null && deck.ReviewSystem != payload.ReviewSystem &&
-                        (await database.Cards.AnyAsync(item => item.DeckId == deck.Id, cancellationToken) ||
-                         await database.ReviewEvents.AnyAsync(item => item.DeckId == deck.Id, cancellationToken)))
+                    if (deck.ArchivedAtUtc != null)
+                    {
+                        var membership = await database.UserDecks.SingleAsync(item => item.UserId == userId && item.DeckId == deck.Id, cancellationToken);
+                        membership.IsActive = true;
+                        membership.DeletedAtUtc = deck.ArchivedAtUtc = null;
+                        await database.SaveChangesAsync(cancellationToken);
+                        await entitlements.EnsureStudyAllowedAsync(userId, cancellationToken);
+                    }
+                    if (payload.ReviewSystem is not null && deck.ReviewSystem != payload.ReviewSystem)
                         throw await ConflictAsync(userId, change, deck.SyncVersion, DeckSnapshot(deck), cancellationToken);
                     deck.Name = payload.Name.Trim();
                     deck.Description = payload.Description.Trim();
                     deck.Language = payload.Language;
                     deck.TextAlignment = payload.TextAlignment;
                     deck.TypographySize = payload.TypographySize;
-                    deck.ReviewSystem = payload.ReviewSystem ?? deck.ReviewSystem;
                 }
                 deck.SyncVersion = version;
                 return DeckSnapshot(deck);
@@ -217,14 +243,14 @@ public sealed class SyncService(FlashcardsDbContext database, EntitlementService
             {
                 var card = await database.Cards.Include(item => item.Deck)
                     .SingleOrDefaultAsync(item => item.Id == change.EntityId, cancellationToken);
-                if (card is not null && card.Deck.UserId != userId)
+                if (card is not null && (card.Deck.UserId != userId || card.Deck.CollectionId != null))
                     throw new SyncException("Entity ID is unavailable.", new SyncConflict("card", change.EntityId, change.ExpectedVersion, 0, null, ClientPayload(change)));
                 if (card is null)
                 {
                     if (change.Operation != "upsert" || change.ExpectedVersion != 0)
                         throw await ConflictAsync(userId, change, 0, null, cancellationToken);
                     var incoming = (CardPayload)validated.Payload!;
-                    var parent = await database.Decks.SingleOrDefaultAsync(item => item.Id == incoming.DeckId && item.UserId == userId, cancellationToken);
+                    var parent = await database.Decks.SingleOrDefaultAsync(item => item.Id == incoming.DeckId && item.UserId == userId && item.CollectionId == null, cancellationToken);
                     if (parent is null || parent.ArchivedAtUtc is not null)
                         throw new SyncException("Card deck is unavailable.");
                     await entitlements.EnsureCardCreationAllowedAsync(userId, cancellationToken);
@@ -243,6 +269,8 @@ public sealed class SyncService(FlashcardsDbContext database, EntitlementService
                         throw await ConflictAsync(userId, change, card.SyncVersion, CardSnapshot(card), cancellationToken);
                     card.FrontText = CardContentContract.Trim(payload.FrontText);
                     card.Meaning = CardContentContract.Trim(payload.Meaning);
+                    card.Article = payload.Article;
+                    card.Plural = payload.Plural;
                     card.Phonetic = payload.Phonetic;
                     card.Category = payload.Category;
                     card.ExamplesJson = payload.Examples.GetRawText();
@@ -252,7 +280,7 @@ public sealed class SyncService(FlashcardsDbContext database, EntitlementService
             }
             case "reviewState":
             {
-                if (!await database.Cards.AnyAsync(item => item.Id == change.EntityId && item.Deck.UserId == userId &&
+                if (!await database.Cards.AnyAsync(item => item.Id == change.EntityId && item.Deck.UserId == userId && item.Deck.CollectionId == null &&
                     item.ArchivedAtUtc == null && item.Deck.ArchivedAtUtc == null, cancellationToken))
                     throw new SyncException("Review state card is unavailable.");
                 await entitlements.EnsureStudyAllowedAsync(userId, cancellationToken);
@@ -318,14 +346,30 @@ public sealed class SyncService(FlashcardsDbContext database, EntitlementService
                     throw await ConflictAsync(userId, change, 0, null, cancellationToken);
                 var payload = (ReviewEventPayload)validated.Payload!;
                 SchedulerSync.ValidateNewTime(payload.ReviewedAtUtc, DateTimeOffset.UtcNow);
-                if (!await database.Cards.AnyAsync(item => item.Id == payload.CardId && item.DeckId == payload.DeckId &&
-                                                     item.Deck.UserId == userId && item.ArchivedAtUtc == null && item.Deck.ArchivedAtUtc == null, cancellationToken))
+                var target = await database.Cards.Where(item => item.Id == payload.CardId && item.DeckId == payload.DeckId &&
+                    item.ArchivedAtUtc == null && item.Deck.ArchivedAtUtc == null)
+                    .Select(item => new { item.Deck.UserId, item.Deck.CollectionId, item.Deck.ReviewSystem, item.Deck.RequiresPlus })
+                    .SingleOrDefaultAsync(cancellationToken);
+                if (target == null || (target.CollectionId == null && target.UserId != userId))
                     throw new SyncException("Review event card and deck are unavailable.");
+                if (target.CollectionId != null)
+                {
+                    if (!await database.UserDecks.AnyAsync(m => m.UserId == userId && m.DeckId == payload.DeckId &&
+                        m.IsActive && m.DeletedAtUtc == null, cancellationToken))
+                        throw new SyncException("Library deck is inactive.");
+                    if (target.RequiresPlus && !(await entitlements.GetAsync(userId, cancellationToken)).Entitlements.IsActive)
+                        throw new SyncException("Plus required.", code: "free_tier_library_limit", statusCode: 403);
+                }
                 await entitlements.EnsureStudyAllowedAsync(userId, cancellationToken);
-                var reviewSystem = await database.Decks.Where(item => item.Id == payload.DeckId)
-                    .Select(item => item.ReviewSystem).SingleAsync(cancellationToken);
+                var reviewSystem = target.CollectionId == null ? target.ReviewSystem :
+                    await database.Users.Where(u => u.Id == userId).Select(u => u.LearningAlgorithm).SingleAsync(cancellationToken);
                 if ((payload.Scheduler?.SchedulerId ?? "leitner") != reviewSystem)
                     throw new SyncException("Review event does not match the deck review system.");
+                if (target.CollectionId != null)
+                {
+                    await ApplyLibraryReviewAsync(userId, payload, reviewSystem, cancellationToken);
+                    return JsonSerializer.Serialize(payload, SyncValidator.JsonOptions);
+                }
                 database.ReviewEvents.Add(new ReviewEvent
                 {
                     Id = change.EntityId, UserId = userId, DeckId = payload.DeckId, CardId = payload.CardId,
@@ -346,6 +390,29 @@ public sealed class SyncService(FlashcardsDbContext database, EntitlementService
             default:
                 throw new SyncException("Unsupported entity type.");
         }
+    }
+
+    // The user's immutable sync receipt is the event. Only its per-user projection is mutable.
+    private async Task ApplyLibraryReviewAsync(Guid userId, ReviewEventPayload payload, string reviewSystem, CancellationToken ct)
+    {
+        var progress = await database.LibraryStates.FindAsync([userId, payload.CardId], ct);
+        var state = new CardReviewState { CardId = payload.CardId };
+        if (progress == null)
+        {
+            progress = new LibraryProgress { UserId = userId, CardId = payload.CardId };
+            database.LibraryStates.Add(progress);
+        }
+        else
+        {
+            var saved = JsonSerializer.Deserialize<ReviewStatePayload>(progress.StateJson, SyncValidator.JsonOptions)!;
+            state.Box = saved.Box;
+            state.TotalReviews = saved.TotalReviews;
+            state.TotalSuccesses = saved.TotalSuccesses;
+            state.ConsecutiveSuccesses = saved.ConsecutiveSuccesses;
+            state.SchedulerStateJson = SchedulerSync.Json(saved.SchedulerState);
+        }
+        SchedulerSync.Apply(state, payload.Result, payload.ReviewedAtUtc, reviewSystem, payload.ReviewCalendar);
+        progress.StateJson = StateSnapshot(state);
     }
 
     private async Task<SyncException> ConflictAsync(Guid userId, SyncPushChange change, long actualVersion, string? snapshot,
@@ -404,7 +471,7 @@ public sealed class SyncService(FlashcardsDbContext database, EntitlementService
         }
         return JsonSerializer.Serialize(new
         {
-            card.DeckId, card.FrontText, card.Meaning, card.Phonetic, card.Category,
+            card.DeckId, card.FrontText, card.Meaning, card.Phonetic, card.Category, card.Article, card.Plural,
             Examples = examples, card.ArchivedAtUtc
         }, SyncValidator.JsonOptions);
     }

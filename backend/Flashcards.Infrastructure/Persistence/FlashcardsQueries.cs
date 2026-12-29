@@ -7,17 +7,17 @@ public sealed class FlashcardsQueries(FlashcardsDbContext database)
 {
     public Task<List<Deck>> GetUserDecksAsync(Guid userId, bool includeArchived = false, CancellationToken cancellationToken = default) =>
         database.Decks.AsNoTracking()
-            .Where(deck => deck.UserId == userId && (includeArchived || deck.ArchivedAtUtc == null))
+            .Where(deck => deck.UserId == userId && deck.CollectionId == null && (includeArchived || deck.ArchivedAtUtc == null))
             .OrderBy(deck => deck.Name).ThenBy(deck => deck.Id).ToListAsync(cancellationToken);
 
     public Task<List<Card>> GetCardsByDeckAsync(Guid userId, Guid deckId, bool includeArchived = false, CancellationToken cancellationToken = default) =>
         database.Cards.AsNoTracking()
-            .Where(card => card.DeckId == deckId && card.Deck.UserId == userId && (includeArchived || card.ArchivedAtUtc == null))
+            .Where(card => card.DeckId == deckId && card.Deck.UserId == userId && card.Deck.CollectionId == null && (includeArchived || card.ArchivedAtUtc == null))
             .OrderBy(card => card.CreatedAtUtc).ThenBy(card => card.Id).ToListAsync(cancellationToken);
 
     public Task<CardReviewState?> GetReviewStateAsync(Guid userId, Guid cardId, CancellationToken cancellationToken = default) =>
         database.CardReviewStates.AsNoTracking()
-            .SingleOrDefaultAsync(state => state.CardId == cardId && state.Card.Deck.UserId == userId, cancellationToken);
+            .SingleOrDefaultAsync(state => state.CardId == cardId && state.Card.Deck.UserId == userId && state.Card.Deck.CollectionId == null, cancellationToken);
 
     public Task<List<ReviewEvent>> GetReviewHistoryAsync(Guid userId, Guid cardId, CancellationToken cancellationToken = default) =>
         database.ReviewEvents.AsNoTracking()
@@ -37,10 +37,10 @@ public sealed class FlashcardsQueries(FlashcardsDbContext database)
             .Where(item => item.UserId == userId && item.UpdatedAtUtc > sinceUtc)
             .OrderBy(item => item.UpdatedAtUtc).ThenBy(item => item.Id).ToListAsync(cancellationToken);
         var cards = await database.Cards.AsNoTracking()
-            .Where(item => item.Deck.UserId == userId && item.UpdatedAtUtc > sinceUtc)
+            .Where(item => item.Deck.UserId == userId && item.Deck.CollectionId == null && item.UpdatedAtUtc > sinceUtc)
             .OrderBy(item => item.UpdatedAtUtc).ThenBy(item => item.Id).ToListAsync(cancellationToken);
         var states = await database.CardReviewStates.AsNoTracking()
-            .Where(item => item.Card.Deck.UserId == userId && item.UpdatedAtUtc > sinceUtc)
+            .Where(item => item.Card.Deck.UserId == userId && item.Card.Deck.CollectionId == null && item.UpdatedAtUtc > sinceUtc)
             .OrderBy(item => item.UpdatedAtUtc).ThenBy(item => item.CardId).ToListAsync(cancellationToken);
         var reviews = await database.ReviewEvents.AsNoTracking()
             .Where(item => item.UserId == userId && item.CreatedAtUtc > sinceUtc)

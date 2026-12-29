@@ -140,7 +140,7 @@ internal sealed record BackupDocument(int FormatVersion, Guid BackupId, Guid Use
 internal sealed record BackupDeck(Guid Id, string Name, string Description, string Language, string TextAlignment,
     string TypographySize, DateTimeOffset CreatedAtUtc, DateTimeOffset UpdatedAtUtc, DateTimeOffset? ArchivedAtUtc, long SyncVersion, string ReviewSystem = "leitner");
 internal sealed record BackupCard(Guid Id, Guid DeckId, string FrontText, string? Phonetic, string? Category,
-    string Meaning, string ExamplesJson, DateTimeOffset CreatedAtUtc, DateTimeOffset UpdatedAtUtc, DateTimeOffset? ArchivedAtUtc, long SyncVersion);
+    string Meaning, string ExamplesJson, DateTimeOffset CreatedAtUtc, DateTimeOffset UpdatedAtUtc, DateTimeOffset? ArchivedAtUtc, long SyncVersion, string? Article = null, string? Plural = null);
 internal sealed record BackupReviewState(Guid CardId, int Box, DateOnly DueDate, DateTimeOffset? LastReviewedAtUtc,
     int ConsecutiveSuccesses, int TotalReviews, int TotalSuccesses, DateTimeOffset CreatedAtUtc, DateTimeOffset UpdatedAtUtc, long SyncVersion, string? SchedulerStateJson = null);
 internal sealed record BackupReviewEvent(Guid Id, Guid DeckId, Guid CardId, int PreviousBox, int NewBox, string Result,

@@ -6,8 +6,11 @@ namespace Flashcards.Infrastructure.Persistence;
 public sealed class FlashcardsDbContext(DbContextOptions<FlashcardsDbContext> options) : DbContext(options)
 {
     public DbSet<User> Users => Set<User>();
+    public DbSet<Collection> Collections => Set<Collection>();
+    public DbSet<UserDeck> UserDecks => Set<UserDeck>();
     public DbSet<Deck> Decks => Set<Deck>();
     public DbSet<Card> Cards => Set<Card>();
+    public DbSet<LibraryProgress> LibraryStates => Set<LibraryProgress>();
     public DbSet<CardReviewState> CardReviewStates => Set<CardReviewState>();
     public DbSet<ReviewEvent> ReviewEvents => Set<ReviewEvent>();
     public DbSet<UserSettings> UserSettings => Set<UserSettings>();
@@ -118,8 +121,31 @@ public sealed class FlashcardsDbContext(DbContextOptions<FlashcardsDbContext> op
             entity.Property(item => item.ConsumedAtUtc).HasColumnType("datetimeoffset(7)");
         });
 
+        modelBuilder.Entity<User>().Property(item => item.LearningAlgorithm).HasMaxLength(16).HasDefaultValue("leitner");
+        modelBuilder.Entity<Collection>(entity =>
+        {
+            entity.ToTable("Collections", table =>
+            {
+                table.HasCheckConstraint("CK_Collections_Type", "[CollectionType] IN ('Book','Topic')");
+                table.HasCheckConstraint("CK_Collections_Parent", "[Id] <> [ParentId]");
+                table.HasTrigger("TR_Collections_Hierarchy");
+            });
+            entity.Property(item => item.Title).HasMaxLength(200);
+            entity.Property(item => item.Language).HasMaxLength(32);
+            entity.Property(item => item.CollectionType).HasMaxLength(8);
+            entity.HasOne<Collection>().WithMany().HasForeignKey(item => item.ParentId).OnDelete(DeleteBehavior.NoAction);
+            entity.HasIndex(item => new { item.ParentId, item.SortOrder });
+        });
+        modelBuilder.Entity<UserDeck>(entity =>
+        {
+            entity.HasKey(item => new { item.UserId, item.DeckId });
+            entity.HasOne<User>().WithMany().HasForeignKey(item => item.UserId).OnDelete(DeleteBehavior.NoAction);
+            entity.HasOne(item => item.Deck).WithMany().HasForeignKey(item => item.DeckId).OnDelete(DeleteBehavior.NoAction);
+        });
         modelBuilder.Entity<Deck>(entity =>
         {
+            entity.HasOne<Collection>().WithMany().HasForeignKey(item => item.CollectionId).OnDelete(DeleteBehavior.NoAction);
+            entity.HasIndex(item => new { item.CollectionId, item.SortOrder });
             entity.ToTable("Decks", table =>
             {
                 table.HasCheckConstraint("CK_Decks_TextAlignment", "[TextAlignment] IN ('ltr', 'rtl', 'center')");
@@ -142,8 +168,14 @@ public sealed class FlashcardsDbContext(DbContextOptions<FlashcardsDbContext> op
 
         modelBuilder.Entity<Card>(entity =>
         {
+            entity.Property(item => item.Language).HasMaxLength(35).IsUnicode(false);
+            entity.Property(item => item.Level).HasMaxLength(2).IsUnicode(false);
+            entity.Property(item => item.SourceReference).HasMaxLength(1000);
+            entity.Property(item => item.ImageContentType).HasMaxLength(32).IsUnicode(false);
             entity.ToTable("Cards", table => table.HasCheckConstraint("CK_Cards_ExamplesJson", "ISJSON([ExamplesJson]) = 1"));
             entity.HasKey(item => item.Id);
+            entity.Property(item => item.Article).HasMaxLength(32);
+            entity.Property(item => item.Plural).HasMaxLength(500);
             entity.HasAlternateKey(item => new { item.DeckId, item.Id });
             entity.HasOne(item => item.Deck).WithMany(item => item.Cards).HasForeignKey(item => item.DeckId).OnDelete(DeleteBehavior.NoAction);
             entity.Property(item => item.FrontText).HasMaxLength(4000).IsRequired();
@@ -155,6 +187,14 @@ public sealed class FlashcardsDbContext(DbContextOptions<FlashcardsDbContext> op
             entity.HasIndex(item => new { item.DeckId, item.UpdatedAtUtc, item.Id });
             entity.Property(item => item.SyncVersion).HasDefaultValue(0L);
             ConfigureDates(entity);
+        });
+
+        modelBuilder.Entity<LibraryProgress>(entity =>
+        {
+            entity.ToTable("LibraryProgress");
+            entity.HasKey(item => new { item.UserId, item.CardId });
+            entity.HasOne<User>().WithMany().HasForeignKey(item => item.UserId).OnDelete(DeleteBehavior.NoAction);
+            entity.HasOne<Card>().WithMany().HasForeignKey(item => item.CardId).OnDelete(DeleteBehavior.NoAction);
         });
 
         modelBuilder.Entity<CardReviewState>(entity =>
@@ -277,14 +317,26 @@ public sealed class FlashcardsDbContext(DbContextOptions<FlashcardsDbContext> op
 
     public override int SaveChanges(bool acceptAllChangesOnSuccess)
     {
+        TrackMemberships();
         StampChanges();
         return base.SaveChanges(acceptAllChangesOnSuccess);
     }
 
     public override Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
     {
+        TrackMemberships();
         StampChanges();
         return base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+    }
+
+    private void TrackMemberships()
+    {
+        foreach (var entry in ChangeTracker.Entries<Deck>().Where(item => item.State == EntityState.Added).ToList())
+        {
+            var deck = entry.Entity;
+            if (deck.CollectionId == null)
+                UserDecks.Add(new UserDeck { Deck = deck, UserId = deck.UserId, IsActive = deck.ArchivedAtUtc == null, DeletedAtUtc = deck.ArchivedAtUtc });
+        }
     }
 
     private void StampChanges()
@@ -296,7 +348,7 @@ public sealed class FlashcardsDbContext(DbContextOptions<FlashcardsDbContext> op
             if (entry.Entity is ReviewEvent or SyncChange && entry.State is EntityState.Modified or EntityState.Deleted)
                 throw new InvalidOperationException("Historical records are immutable.");
 
-            if (entry.State == EntityState.Added && entry.Entity is not (SyncHead or SyncChange or OtpChallenge or UserBackup or MyketOrder))
+            if (entry.State == EntityState.Added && entry.Entity is not (SyncHead or SyncChange or OtpChallenge or UserBackup or MyketOrder or Collection or LibraryProgress))
             {
                 entry.Property("CreatedAtUtc").CurrentValue = now;
                 if (entry.Entity is ReviewEvent) continue;
@@ -324,6 +376,7 @@ public sealed class FlashcardsDbContext(DbContextOptions<FlashcardsDbContext> op
     {
         if (ChangeTracker.Entries().Any(entry => entry.State is EntityState.Modified or EntityState.Deleted))
             throw new InvalidOperationException("Restore may only insert missing records.");
+        TrackMemberships();
         return base.SaveChangesAsync(true, cancellationToken);
     }
 }

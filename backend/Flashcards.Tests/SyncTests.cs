@@ -223,50 +223,50 @@ public sealed partial class SyncTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Free_deck_limit_is_enforced_for_rest_and_sync_and_counts_only_the_owner()
+    public async Task Free_accounts_can_add_multiple_decks_through_rest_and_sync()
     {
         await LoginAsync("free@example.com");
         var created = await _client.PostAsJsonAsync("/api/v1/decks", new { name = "One deck" });
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
         var rest = await _client.PostAsJsonAsync("/api/v1/decks", new { name = "Second deck" });
-        Assert.Equal(HttpStatusCode.Forbidden, rest.StatusCode);
-        Assert.Equal("free_tier_deck_limit", (await rest.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
-        Assert.Equal(HttpStatusCode.Forbidden, (await Push(Change("deck", Guid.NewGuid(), "upsert",
-            new DeckPayload("Bypass", "", "en", "ltr", "medium")))).StatusCode);
+        Assert.Equal(HttpStatusCode.Created, rest.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Push(Change("deck", Guid.NewGuid(), "upsert",
+            new DeckPayload("Third", "", "en", "ltr", "medium")))).StatusCode);
         using (var scope = _factory.Services.CreateScope())
         {
             var database = scope.ServiceProvider.GetRequiredService<FlashcardsDbContext>();
-            Assert.Equal(1, await database.Decks.CountAsync());
-            Assert.Equal(1, await database.SyncChanges.CountAsync());
-            Assert.Equal(1, (await database.SyncHeads.SingleAsync()).Version);
+            Assert.Equal(3, await database.Decks.CountAsync());
+            Assert.Equal(3, await database.SyncChanges.CountAsync());
+            Assert.Equal(3, (await database.SyncHeads.SingleAsync()).Version);
         }
         await LoginAsync("other-free@example.com");
         Assert.Equal(HttpStatusCode.Created, (await _client.PostAsJsonAsync("/api/v1/decks", new { name = "Other owner" })).StatusCode);
     }
 
     [Fact]
-    public async Task Fifty_cards_are_allowed_but_fifty_first_and_second_deck_batch_roll_back_without_data_loss()
+    public async Task Free_card_cap_allows_reviews_and_rolls_back_excess_creations()
     {
         await LoginAsync("free@example.com");
         var deckId = Guid.NewGuid();
         Assert.Equal(HttpStatusCode.OK, (await Push(Change("deck", deckId, "upsert",
             new DeckPayload("Words", "", "en", "ltr", "medium")))).StatusCode);
-        var cards = Enumerable.Range(0, 50).Select(index => Change("card", Guid.NewGuid(), "upsert",
+        var cards = Enumerable.Range(0, 120).Select(index => Change("card", Guid.NewGuid(), "upsert",
             new CardPayload(deckId, $"Word {index}", "Meaning", null, null, JsonSerializer.SerializeToElement(Array.Empty<object>())))).ToArray();
-        Assert.Equal(HttpStatusCode.OK, (await Push(cards)).StatusCode);
+        foreach (var chunk in cards.Chunk(50)) Assert.Equal(HttpStatusCode.OK, (await Push(chunk)).StatusCode);
         var rejected = await Push(Change("card", Guid.NewGuid(), "upsert",
-            new CardPayload(deckId, "Fifty first", "Meaning", null, null, JsonSerializer.SerializeToElement(Array.Empty<object>()))));
+            new CardPayload(deckId, "Over limit", "Meaning", null, null, JsonSerializer.SerializeToElement(Array.Empty<object>()))));
         Assert.Equal(HttpStatusCode.Forbidden, rejected.StatusCode);
         Assert.Equal("free_tier_card_limit", (await rejected.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
         var batch = await Push(Change("deck", deckId, "upsert", new DeckPayload("Must roll back", "", "en", "ltr", "medium"), 1),
-            Change("deck", Guid.NewGuid(), "upsert", new DeckPayload("Second", "", "en", "ltr", "medium")));
+            Change("card", Guid.NewGuid(), "upsert", new CardPayload(deckId, "Over limit", "Meaning", null, null,
+                JsonSerializer.SerializeToElement(Array.Empty<object>()))));
         Assert.Equal(HttpStatusCode.Forbidden, batch.StatusCode);
         using var scope = _factory.Services.CreateScope();
         var database = scope.ServiceProvider.GetRequiredService<FlashcardsDbContext>();
-        Assert.Equal(50, await database.Cards.CountAsync());
+        Assert.Equal(120, await database.Cards.CountAsync());
         Assert.Equal("Words", (await database.Decks.SingleAsync()).Name);
-        Assert.Equal(51, await database.SyncChanges.CountAsync());
-        Assert.Equal(51, (await database.SyncHeads.SingleAsync()).Version);
+        Assert.Equal(121, await database.SyncChanges.CountAsync());
+        Assert.Equal(121, (await database.SyncHeads.SingleAsync()).Version);
         var edit = Change("card", cards[0].EntityId, "upsert", new CardPayload(deckId, "Edited", "Meaning", null, null,
             JsonSerializer.SerializeToElement(Array.Empty<object>())), 2);
         Assert.Equal(HttpStatusCode.OK, (await Push(edit)).StatusCode);
@@ -283,7 +283,7 @@ public sealed partial class SyncTests : IAsyncLifetime
         using (var scope = _factory.Services.CreateScope())
         {
             var database = scope.ServiceProvider.GetRequiredService<FlashcardsDbContext>();
-            for (var index = 0; index < 51; index++) database.Cards.Add(new Flashcards.Domain.Card { DeckId = deckId, FrontText = $"Legacy {index}", Meaning = "Meaning" });
+            for (var index = 0; index < 121; index++) database.Cards.Add(new Flashcards.Domain.Card { DeckId = deckId, FrontText = $"Legacy {index}", Meaning = "Meaning" });
             await database.SaveChangesAsync();
         }
         Assert.Equal(HttpStatusCode.OK, (await Push(Change("deck", deckId, "upsert",
@@ -293,7 +293,7 @@ public sealed partial class SyncTests : IAsyncLifetime
         using (var scope = _factory.Services.CreateScope())
         {
             var database = scope.ServiceProvider.GetRequiredService<FlashcardsDbContext>();
-            Assert.Equal(51, await database.Cards.CountAsync());
+            Assert.Equal(121, await database.Cards.CountAsync());
             Assert.Equal("Edited legacy", (await database.Decks.SingleAsync()).Name);
         }
     }
@@ -307,15 +307,17 @@ public sealed partial class SyncTests : IAsyncLifetime
             Change("deck", deckId, "upsert", new DeckPayload("Words", "", "en", "ltr", "medium")),
             Change("card", Guid.NewGuid(), "upsert", new CardPayload(deckId, "Original one", "Meaning", null, null, JsonSerializer.SerializeToElement(Array.Empty<object>()))),
             Change("card", Guid.NewGuid(), "upsert", new CardPayload(deckId, "Original two", "Meaning", null, null, JsonSerializer.SerializeToElement(Array.Empty<object>()))))).StatusCode);
-        var changes = Enumerable.Range(0, 49).Select(index => Change("card", Guid.NewGuid(), "upsert",
+        var changes = Enumerable.Range(0, 119).Select(index => Change("card", Guid.NewGuid(), "upsert",
             new CardPayload(deckId, $"Word {index}", "Meaning", null, null, JsonSerializer.SerializeToElement(Array.Empty<object>())))).ToArray();
-        Assert.Equal(HttpStatusCode.Forbidden, (await Push(changes)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Push(changes[..50])).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Push(changes[50..100])).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Push(changes[100..])).StatusCode);
         using var scope = _factory.Services.CreateScope();
         var database = scope.ServiceProvider.GetRequiredService<FlashcardsDbContext>();
         Assert.Equal(1, await database.Decks.CountAsync());
-        Assert.Equal(2, await database.Cards.CountAsync());
-        Assert.Equal(3, await database.SyncChanges.CountAsync());
-        Assert.Equal(3, (await database.SyncHeads.SingleAsync()).Version);
+        Assert.Equal(102, await database.Cards.CountAsync());
+        Assert.Equal(103, await database.SyncChanges.CountAsync());
+        Assert.Equal(103, (await database.SyncHeads.SingleAsync()).Version);
     }
 
     [Fact]
@@ -372,21 +374,22 @@ public sealed partial class SyncTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Same_name_guest_deck_is_not_merged_or_replaced_when_free_quota_rejects_the_copy()
+    public async Task Same_name_guest_deck_is_not_merged_or_replaced()
     {
         await LoginAsync("same-name-copy@example.com");
         var originalId = Guid.NewGuid();
         var original = Change("deck", originalId, "upsert", new DeckPayload("Words", "Account original", "en", "ltr", "medium"));
         Assert.Equal(HttpStatusCode.OK, (await Push(original)).StatusCode);
         var incoming = Change("deck", Guid.NewGuid(), "upsert", new DeckPayload("Words", "Guest different contents", "en", "ltr", "medium"));
-        Assert.Equal(HttpStatusCode.Forbidden, (await Push(incoming)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Push(incoming)).StatusCode);
         using var scope = _factory.Services.CreateScope();
         var database = scope.ServiceProvider.GetRequiredService<FlashcardsDbContext>();
-        var remaining = await database.Decks.SingleAsync();
+        var remaining = await database.Decks.SingleAsync(d => d.Id == originalId);
         Assert.Equal(originalId, remaining.Id);
         Assert.Equal("Account original", remaining.Description);
-        Assert.Equal(1, await database.SyncChanges.CountAsync());
-        Assert.Equal(1, (await database.SyncHeads.SingleAsync()).Version);
+        Assert.Equal(2, await database.Decks.CountAsync());
+        Assert.Equal(2, await database.SyncChanges.CountAsync());
+        Assert.Equal(2, (await database.SyncHeads.SingleAsync()).Version);
     }
 
     private static SyncPushChange Change<T>(string type, Guid entityId, string operation, T payload, long expectedVersion = 0) =>
@@ -429,6 +432,7 @@ public sealed partial class SyncTests : IAsyncLifetime
         {
             base.Customize(modelBuilder, context);
             var converter = new ValueConverter<DateTimeOffset, long>(value => value.UtcTicks, value => new DateTimeOffset(value, TimeSpan.Zero));
+            modelBuilder.Entity<Flashcards.Domain.Subscription>().Property(item => item.CreatedAtUtc).HasConversion(converter).HasColumnType("bigint");
             modelBuilder.Entity<Flashcards.Domain.Card>().Property(item => item.CreatedAtUtc).HasConversion(converter).HasColumnType("bigint");
             modelBuilder.Entity<Flashcards.Domain.ReviewEvent>().Property(item => item.ReviewedAtUtc).HasConversion(converter).HasColumnType("bigint");
         }

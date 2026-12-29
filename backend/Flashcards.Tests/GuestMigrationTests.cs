@@ -94,10 +94,12 @@ public sealed partial class SyncTests
     public async Task Atomic_guest_migration_quota_rejection_does_not_leave_the_first_deck_committed()
     {
         await LoginAsync("quota-guest@example.com");
-        var changes = GuestChanges(0).Concat(new[]
-        {
-            Change("deck", Guid.NewGuid(), "upsert", new DeckPayload("Second", "", "en", "ltr", "medium"))
-        }).ToArray();
+        var second = Guid.NewGuid();
+        var changes = GuestChanges(0)
+            .Append(Change("deck", second, "upsert", new DeckPayload("Second", "", "en", "ltr", "medium")))
+            .Concat(Enumerable.Range(0, 119).Select(i => Change("card", Guid.NewGuid(), "upsert",
+                new CardPayload(second, $"Word {i}", "Meaning", null, null, JsonSerializer.SerializeToElement(Array.Empty<object>())))))
+            .ToArray();
         Assert.Equal(HttpStatusCode.Forbidden, (await MigrateAsync(changes)).StatusCode);
         await AssertEmptyLearningAsync();
     }

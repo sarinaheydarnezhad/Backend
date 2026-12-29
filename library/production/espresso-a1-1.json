@@ -1,0 +1,1482 @@
+[
+  {
+    "id": "04d8825c-6bdd-5598-a127-4450b9326ea7",
+    "front": "Primi contatti",
+    "back": "اولین تماس",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "I primi contatti con la lingua italiana sono importanti."
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 1 / Primi contatti"
+  },
+  {
+    "id": "94352e8b-2815-521e-8d64-c999bfe390e5",
+    "front": "Ciao",
+    "back": "سلام",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Ciao, come ti chiami?"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 2 / Ciao"
+  },
+  {
+    "id": "9da6a4d1-e23c-50bb-818a-0de1e9834590",
+    "front": "o",
+    "back": "یا",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Preferisci il caffè o il tè?"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 3 / o"
+  },
+  {
+    "id": "4a4052b2-5f3e-5952-8c00-f6c10e979c3b",
+    "front": "Buongiorno",
+    "back": "صبح به خیر",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Buongiorno, signora!"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 4 / Buongiorno"
+  },
+  {
+    "id": "35050bd1-9c26-582e-8d66-3196fdccb69a",
+    "front": "Buona sera",
+    "back": "عصر بخیر",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Buona sera, professore!"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 5 / Buona sera"
+  },
+  {
+    "id": "cae164bc-e5b2-5db0-8ccb-d50f1f80a365",
+    "front": "signora",
+    "back": "خانم",
+    "article": "la",
+    "examples": [
+      {
+        "sentence": "La signora parla italiano."
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 6 / la signora"
+  },
+  {
+    "id": "6866f0e6-c52d-5ef2-ad03-29e31bded88a",
+    "front": "dottore",
+    "back": "دکتر",
+    "article": "il",
+    "examples": [
+      {
+        "sentence": "Ho parlato con il dottore."
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 7 / il dottore"
+  },
+  {
+    "id": "f5dfa221-1b02-5648-862c-2cd3b182449d",
+    "front": "professore",
+    "back": "استاد",
+    "article": "il",
+    "examples": [
+      {
+        "sentence": "Il professore è qui."
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 8 / il professore"
+  },
+  {
+    "id": "a0aba2a1-d503-5e72-a467-8d671a2b4fbf",
+    "front": "scusi",
+    "back": "متاسفم",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Scusi, dov’è la stazione?"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 9 / scusi"
+  },
+  {
+    "id": "a43f180e-9d51-54fe-a230-9012778bd702",
+    "front": "Lei come si chiama?",
+    "back": "نام شما چیست ؟",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Lei come si chiama?"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 10 / Lei come si chiama?"
+  },
+  {
+    "id": "c6689680-c67e-55ee-a582-3f1f7b06196a",
+    "front": "Lei",
+    "back": "او",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Lei è la signora Rossi?"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 11 / Lei"
+  },
+  {
+    "id": "2b230aa6-dc11-5098-8e76-b0fd1797a0cb",
+    "front": "come?",
+    "back": "چگ ونه ؟",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Come, non conosci il professore?"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 12 / come?"
+  },
+  {
+    "id": "4409cb4b-7d34-5605-b68a-f961fabd8261",
+    "front": "sono",
+    "back": "آنها،من",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Sono in Italia per studiare."
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 13 / sono"
+  },
+  {
+    "id": "52a2174c-e522-5728-bc29-642f86519092",
+    "front": "e",
+    "back": "و",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Prendo un caffè e un cornetto."
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 14 / e"
+  },
+  {
+    "id": "e179850d-3c40-5743-bfee-828c3276bcbf",
+    "front": "tu",
+    "back": "شما",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Tu parli italiano?"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 15 / tu"
+  },
+  {
+    "id": "c688e3ce-115a-5c8c-9854-8aca1e465bc4",
+    "front": "Come ti chiami?",
+    "back": "نام تو چیست؟",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Come ti chiami?"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 16 / Come ti chiami?"
+  },
+  {
+    "id": "fbbf6619-870d-5ad4-a7a8-16753535ac35",
+    "front": "io",
+    "back": "من",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Io sono italiano."
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 17 / io"
+  },
+  {
+    "id": "f2e75ac5-5434-54fb-9d2b-ebac0cab89b9",
+    "front": "Piacere",
+    "back": "خوشبختم",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Piacere, mi chiamo Sara."
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 18 / Piacere"
+  },
+  {
+    "id": "ac0cd14f-534f-51d2-8848-6b1f38e07e34",
+    "front": "anch'io",
+    "back": "من هم همین طور",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Anch'io parlo italiano."
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 19 / anch'io"
+  },
+  {
+    "id": "41bf904a-310c-549a-8507-fe78730ea375",
+    "front": "anche",
+    "back": "همچنین",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Anch'io studio italiano."
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 20 / anche"
+  },
+  {
+    "id": "61ec6947-fcc6-5461-876c-812c01849acb",
+    "front": "mi chiamo",
+    "back": "نام من",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Mi chiamo Luca, e tu?"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 21 / mi chiamo"
+  },
+  {
+    "id": "25838016-c993-5236-b77f-a75d395228e0",
+    "front": "sì",
+    "back": "ب له",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Sì, prendo un caffè."
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 22 / sì"
+  },
+  {
+    "id": "85c31106-f145-5822-a2d8-ec64d67b4127",
+    "front": "sono io",
+    "back": "من هستم",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Sono io, il tuo amico!"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 23 / sono io"
+  },
+  {
+    "id": "de5135bd-ae6c-5a5a-abe6-15a6a2b1e022",
+    "front": "Lei è il signor",
+    "back": "هستید. . . شما آقای",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Lei è il signor Rossi?"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 24 / Lei è il signor"
+  },
+  {
+    "id": "631f729b-7102-59be-b549-c94fd02d8ca9",
+    "front": "è",
+    "back": "است",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Il caffè è caldo."
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 25 / è"
+  },
+  {
+    "id": "98361904-8cb2-5f5a-a6e8-a3abced00427",
+    "front": "signore",
+    "back": "آقا",
+    "article": "il",
+    "examples": [
+      {
+        "sentence": "Il testo descrive il signore.",
+        "notes": "بازبینی هم‌نشینی اسم"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 26 / il signore"
+  },
+  {
+    "id": "e8efb97b-6f76-5d31-ba0c-69829382c590",
+    "front": "essere",
+    "back": "بودن",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Vorrei essere più preciso."
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 27 / essere"
+  },
+  {
+    "id": "e36442b8-ec7f-5365-a23d-e38d9579f97b",
+    "front": "chiamarsi",
+    "back": "نامیدن",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Mi chiamo Sara, e tu come ti chiami?"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 28 / chiamarsi"
+  },
+  {
+    "id": "2a68607b-69ca-5017-98ba-98d88163bf7a",
+    "front": "fare conoscenza",
+    "back": "آشنا شدن",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Vorrei fare conoscenza con i tuoi amici."
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 29 / fare conoscenza"
+  },
+  {
+    "id": "e6d11ed5-51b3-54e3-bf7a-1f724a055eb6",
+    "front": "come",
+    "back": "چگ ونه",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Come si chiama?"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 30 / come"
+  },
+  {
+    "id": "d64fbdab-ac30-5bfa-8723-fa087f8f1f23",
+    "front": "caffè",
+    "back": "قهوه",
+    "article": "il",
+    "examples": [
+      {
+        "sentence": "Vorrei un caffè, per favore."
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 31 / il caffè"
+  },
+  {
+    "id": "b106da46-f272-57ff-827a-c9fb78f5f91e",
+    "front": "spaghetti (pl.)",
+    "back": "اسپاگتی",
+    "article": "gli",
+    "examples": [
+      {
+        "sentence": "Abbiamo parlato degli spaghetti.",
+        "notes": "بازبینی هم‌نشینی اسم"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 32 / gli spaghetti (pl.)"
+  },
+  {
+    "id": "48631535-c105-5b54-86b0-7a66e2d5c10b",
+    "front": "parmigiano",
+    "back": "پارمزان",
+    "article": "il",
+    "examples": [
+      {
+        "sentence": "Il parmigiano è importante.",
+        "notes": "بازبینی هم‌نشینی اسم"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 33 / il parmigiano"
+  },
+  {
+    "id": "3e6ea14e-d6c1-5728-b156-9a62d255b937",
+    "front": "arrivederci",
+    "back": "خداحافظ",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Arrivederci e buona giornata!"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 34 / arrivederci"
+  },
+  {
+    "id": "f4b77ed6-a51d-5a77-9fea-74062db8a704",
+    "front": "zucchero",
+    "back": "شکر",
+    "article": "lo",
+    "examples": [
+      {
+        "sentence": "Abbiamo ordinato lo zucchero."
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 35 / lo zucchero"
+  },
+  {
+    "id": "51cf971b-854c-5f8e-85c5-0e659f5438b1",
+    "front": "chitarra",
+    "back": "گیتار",
+    "article": "la",
+    "examples": [
+      {
+        "sentence": "Abbiamo parlato della chitarra.",
+        "notes": "بازبینی هم‌نشینی اسم"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 36 / la chitarra"
+  },
+  {
+    "id": "2118d915-f0af-5476-a1f8-53dd4b705be4",
+    "front": "gelato",
+    "back": "بستنی",
+    "article": "il",
+    "examples": [
+      {
+        "sentence": "Prendo un gelato al limone."
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 37 / il gelato"
+  },
+  {
+    "id": "63eb48ec-c192-582f-9a2a-b6e5f845925c",
+    "front": "Germania",
+    "back": "آلمان",
+    "article": "la",
+    "examples": [
+      {
+        "sentence": "Abbiamo parlato della Germania.",
+        "notes": "بازبینی هم‌نشینی اسم"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 38 / la Germania"
+  },
+  {
+    "id": "c340fad0-715b-5ee3-a5a7-f36eee220ae1",
+    "front": "radicchio",
+    "back": "کلم قرمز",
+    "article": "il",
+    "examples": [
+      {
+        "sentence": "Il radicchio è importante.",
+        "notes": "بازبینی هم‌نشینی اسم"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 39 / il radicchio"
+  },
+  {
+    "id": "bd4bdc06-0f82-5ac1-a195-2b1e3062eccf",
+    "front": "zucchini (pl.)",
+    "back": "کدو",
+    "article": "gli",
+    "examples": [
+      {
+        "sentence": "Il testo descrive gli zucchini.",
+        "notes": "بازبینی هم‌نشینی اسم"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 40 / gli zucchini (pl.)"
+  },
+  {
+    "id": "52e86f12-904a-5824-a52d-12487329e616",
+    "front": "funghi (pl.)",
+    "back": "قارچ",
+    "article": "i",
+    "examples": [
+      {
+        "sentence": "I funghi sono importanti.",
+        "notes": "بازبینی هم‌نشینی اسم"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 41 / i funghi (pl.)"
+  },
+  {
+    "id": "b087906f-ac47-55d5-bb88-683bec617aec",
+    "front": "formaggio",
+    "back": "پنیر",
+    "article": "il",
+    "examples": [
+      {
+        "sentence": "Abbiamo ordinato il formaggio."
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 42 / il formaggio"
+  },
+  {
+    "id": "59848fe9-cc85-51fc-97ac-09c6f22b3c0d",
+    "front": "cuoco",
+    "back": "آشپز",
+    "article": "il",
+    "examples": [
+      {
+        "sentence": "Ho incontrato il cuoco in città."
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 43 / il cuoco"
+  },
+  {
+    "id": "aaa23e44-1ee2-576f-aa6b-32d6140221e8",
+    "front": "prosecco",
+    "back": "پر وسک و",
+    "article": "il",
+    "examples": [
+      {
+        "sentence": "Il prosecco è importante.",
+        "notes": "بازبینی هم‌نشینی اسم"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 44 / il prosecco"
+  },
+  {
+    "id": "90b390cb-bfb2-5cf0-8e3c-49f0fcbd7e1f",
+    "front": "lago",
+    "back": "دریاچه",
+    "article": "il",
+    "examples": [
+      {
+        "sentence": "Il testo descrive il lago.",
+        "notes": "بازبینی هم‌نشینی اسم"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 45 / il lago"
+  },
+  {
+    "id": "1ec82ba1-a992-5870-afcc-13343ddb2ef2",
+    "front": "ragù",
+    "back": "سس",
+    "article": "il",
+    "examples": [
+      {
+        "sentence": "Abbiamo parlato del ragù.",
+        "notes": "بازبینی هم‌نشینی اسم"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 46 / il ragù"
+  },
+  {
+    "id": "d9049916-ad4e-5c73-b08b-848263ed8f57",
+    "front": "cuore",
+    "back": "قلب",
+    "article": "il",
+    "examples": [
+      {
+        "sentence": "Abbiamo parlato del cuore.",
+        "notes": "بازبینی هم‌نشینی اسم"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 47 / il cuore"
+  },
+  {
+    "id": "85688f68-3ae3-51a7-bbc2-ce69cb04683d",
+    "front": "Proviamo a leggere",
+    "back": "سعی می کنیم بخوانیم",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Proviamo a leggere.",
+        "notes": "بازبینی جمله"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 48 / Proviamo a leggere"
+  },
+  {
+    "id": "80901313-63fb-5889-b55f-621d0af3fe71",
+    "front": "provare",
+    "back": "امتحان کردن",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Vorrei provare la camicia."
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 49 / provare"
+  },
+  {
+    "id": "818cdb1c-4ded-5509-a13c-98fbf518f381",
+    "front": "leggere",
+    "back": "خواندن",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Dobbiamo leggere il giornale."
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 50 / leggere"
+  },
+  {
+    "id": "19657246-a86f-5ec9-b014-36fb6ba298ed",
+    "front": "cioccolata",
+    "back": "شکلات",
+    "article": "la",
+    "examples": [
+      {
+        "sentence": "Abbiamo ordinato la cioccolata."
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 51 / la cioccolata"
+  },
+  {
+    "id": "68710552-a7f4-551c-9682-dec48428c8f5",
+    "front": "macchina",
+    "back": "ماشین",
+    "article": "la",
+    "examples": [
+      {
+        "sentence": "Abbiamo parlato della macchina.",
+        "notes": "بازبینی هم‌نشینی اسم"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 52 / la macchina"
+  },
+  {
+    "id": "8390a6e0-d3d6-5fc6-95b0-e77f9c0660fc",
+    "front": "giornale",
+    "back": "روزنامه",
+    "article": "il",
+    "examples": [
+      {
+        "sentence": "Il giornale è importante.",
+        "notes": "بازبینی هم‌نشینی اسم"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 53 / il giornale"
+  },
+  {
+    "id": "66ceecac-2403-5a91-a522-815ef8d18c5d",
+    "front": "bicicletta",
+    "back": "دوچرخه",
+    "article": "la",
+    "examples": [
+      {
+        "sentence": "Abbiamo parlato della bicicletta.",
+        "notes": "بازبینی هم‌نشینی اسم"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 54 / la bicicletta"
+  },
+  {
+    "id": "c385d2fb-efd0-54ef-a95b-331d48010c15",
+    "front": "vigile",
+    "back": "پلیس",
+    "article": "il",
+    "examples": [
+      {
+        "sentence": "Il vigile è importante.",
+        "notes": "بازبینی هم‌نشینی اسم"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 55 / il vigile"
+  },
+  {
+    "id": "cd8c2725-4a0f-59e2-a883-dbd1187b5219",
+    "front": "valigia",
+    "back": "چمدان",
+    "article": "la",
+    "examples": [
+      {
+        "sentence": "Il testo descrive la valigia.",
+        "notes": "بازبینی هم‌نشینی اسم"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 56 / la valigia"
+  },
+  {
+    "id": "bdc2d0af-bacd-52b9-8ac6-16487d0bc973",
+    "front": "chiesa",
+    "back": "کلیسا",
+    "article": "la",
+    "examples": [
+      {
+        "sentence": "La chiesa è vicino alla stazione."
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 57 / la chiesa"
+  },
+  {
+    "id": "68c0243b-6823-5006-85b8-e477fa079531",
+    "front": "orologio",
+    "back": "ساعت",
+    "article": "l'",
+    "examples": [
+      {
+        "sentence": "L'orologio è importante.",
+        "notes": "بازبینی هم‌نشینی اسم"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 58 / l'orologio"
+  },
+  {
+    "id": "8d9202d2-4d11-5546-adcc-855f8b98d684",
+    "front": "arancia",
+    "back": "نارنجی",
+    "article": "l'",
+    "examples": [
+      {
+        "sentence": "L'arancia è importante.",
+        "notes": "بازبینی هم‌نشینی اسم"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 59 / l'arancia"
+  },
+  {
+    "id": "b736550f-eb13-5682-aa54-83a99a9cbb1c",
+    "front": "chiave",
+    "back": "کلید",
+    "article": "la",
+    "examples": [
+      {
+        "sentence": "Il testo descrive la chiave.",
+        "notes": "بازبینی هم‌نشینی اسم"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 60 / la chiave"
+  },
+  {
+    "id": "f0f82638-f770-52ee-869b-21a489a47073",
+    "front": "Di dov'è?",
+    "back": "اه ل کجاست ؟",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Di dov'è?"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 61 / Di dov'è?"
+  },
+  {
+    "id": "8dfd4e20-162b-5940-ba7e-b00bc893ec3e",
+    "front": "di",
+    "back": "از",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Sono di Milano."
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 62 / di"
+  },
+  {
+    "id": "d1621e01-d00f-5591-8505-8284856c8f5c",
+    "front": "dove?",
+    "back": "ک جا ؟",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Dove abiti?"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 63 / dove?"
+  },
+  {
+    "id": "5775b044-03fc-539d-8375-af4c2ceafa3d",
+    "front": "italiana",
+    "back": "ایتالیایی",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "L'italiana è importante.",
+        "notes": "بازبینی جنسیت و کاربرد"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 64 / italiana"
+  },
+  {
+    "id": "02253080-aca2-5c66-96c8-89000b4fca5e",
+    "front": "inglese",
+    "back": "انگلیسی",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Ho visto l'inglese.",
+        "notes": "بازبینی جنسیت و کاربرد"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 65 / inglese"
+  },
+  {
+    "id": "587e2f80-a40d-5e96-ba54-364e15e3ca4e",
+    "front": "no",
+    "back": "خیر",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "No, grazie, preferisco il tè."
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 66 / no"
+  },
+  {
+    "id": "91f358e1-f862-535b-9dc2-d927414c9d88",
+    "front": "irlandese",
+    "back": "ایرلندی",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Lei è irlandese."
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 67 / irlandese"
+  },
+  {
+    "id": "3c5e1f0b-a06b-53bb-9484-3e540af55cb8",
+    "front": "sono di",
+    "back": "من هستم از",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Sono di Roma."
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 68 / sono di"
+  },
+  {
+    "id": "95dff3a8-2458-5cfe-b793-aefd4c5f3077",
+    "front": "tedesco",
+    "back": "آلمانی",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Il lavoro è tedesco."
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 69 / tedesco"
+  },
+  {
+    "id": "71547019-40ad-50db-98af-5946d0100aa8",
+    "front": "austriaco",
+    "back": "اتریشی",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Ho visto l'austriaco.",
+        "notes": "بازبینی جنسیت و کاربرد"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 70 / austriaco"
+  },
+  {
+    "id": "68385e09-4b22-5707-8e6b-57f92060974b",
+    "front": "Di dove sei?",
+    "back": "اه ل کجا هستید ؟",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Di dove sei?"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 71 / Di dove sei?"
+  },
+  {
+    "id": "ce7bd169-e2b9-5e82-b2e2-caeccf36101c",
+    "front": "ricostruite i dialoghi",
+    "back": "دیال و گ ها را بازسازی کنید",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Ricostruite i dialoghi in coppia."
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 72 / ricostruite i dialoghi"
+  },
+  {
+    "id": "de1ac0d0-e991-5dc0-9333-6293dc0c59f8",
+    "front": "dialogo",
+    "back": "گفتگ و",
+    "article": "il",
+    "examples": [
+      {
+        "sentence": "Abbiamo parlato del dialogo.",
+        "notes": "بازبینی هم‌نشینی اسم"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 73 / il dialogo"
+  },
+  {
+    "id": "f2f445d4-76ac-55fb-b70c-9f497131b64d",
+    "front": "Italia",
+    "back": "ایتالیا",
+    "article": "l'",
+    "examples": [
+      {
+        "sentence": "Il testo descrive l'Italia.",
+        "notes": "بازبینی هم‌نشینی اسم"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 74 / l'Italia"
+  },
+  {
+    "id": "887cbd4b-481c-5abd-bdfd-c77f596a3f16",
+    "front": "(l')italiano",
+    "back": "ایتالیایی",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Ho visto l'italiano.",
+        "notes": "بازبینی جنسیت و کاربرد"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 75 / (l')italiano"
+  },
+  {
+    "id": "197ef36e-2b1a-5dc0-8d8d-7453c59d3217",
+    "front": "Austria",
+    "back": "اتری ش",
+    "article": "l'",
+    "examples": [
+      {
+        "sentence": "Il testo descrive l'Austria.",
+        "notes": "بازبینی هم‌نشینی اسم"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 1 / 76 / l'Austria"
+  },
+  {
+    "id": "6ac4c682-d3b2-5f0a-b67a-7fcf5d065c64",
+    "front": "Svizzera",
+    "back": "س وئی س",
+    "article": "la",
+    "examples": [
+      {
+        "sentence": "La Svizzera è importante.",
+        "notes": "بازبینی هم‌نشینی اسم"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 2 / 77 / la Svizzera"
+  },
+  {
+    "id": "c95706b1-3d55-58dc-8706-c946d15455fa",
+    "front": "svizzero",
+    "back": "س وئیسی",
+    "article": "lo",
+    "examples": [
+      {
+        "sentence": "Lo svizzero è importante.",
+        "notes": "بازبینی هم‌نشینی اسم"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 2 / 78 / (lo) svizzero"
+  },
+  {
+    "id": "ea19f118-287e-5be0-8bc2-cbce993dea69",
+    "front": "Spagna",
+    "back": "اسپانیا",
+    "article": "la",
+    "examples": [
+      {
+        "sentence": "La Spagna è importante.",
+        "notes": "بازبینی هم‌نشینی اسم"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 2 / 79 / la Spagna"
+  },
+  {
+    "id": "3e40cc64-9426-5a86-a9c8-89489f37c168",
+    "front": "spagnolo",
+    "back": "اسپانیایی",
+    "article": "lo",
+    "examples": [
+      {
+        "sentence": "Il testo descrive lo spagnolo.",
+        "notes": "بازبینی هم‌نشینی اسم"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 2 / 80 / (lo) spagnolo"
+  },
+  {
+    "id": "a843287d-c906-52c0-abcc-ec31a3c720b6",
+    "front": "Inghilterra",
+    "back": "انگلستان",
+    "article": "l'",
+    "examples": [
+      {
+        "sentence": "Il testo descrive l'Inghilterra.",
+        "notes": "بازبینی هم‌نشینی اسم"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 2 / 81 / l'Inghilterra"
+  },
+  {
+    "id": "f5bd6992-8117-5e30-92f4-ad2ea946571c",
+    "front": "Irlanda",
+    "back": "ایرلند",
+    "article": "l'",
+    "examples": [
+      {
+        "sentence": "Il testo descrive l'Irlanda.",
+        "notes": "بازبینی هم‌نشینی اسم"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 2 / 82 / l'Irlanda"
+  },
+  {
+    "id": "d1451fdf-a438-5c0e-870d-50a72a116e5b",
+    "front": "Portogallo",
+    "back": "پرتغا ل",
+    "article": "il",
+    "examples": [
+      {
+        "sentence": "Il testo descrive il Portogallo.",
+        "notes": "بازبینی هم‌نشینی اسم"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 2 / 83 / il Portogallo"
+  },
+  {
+    "id": "9fa49f01-7846-5888-88da-66944d63f36b",
+    "front": "portoghese",
+    "back": "پرتغالی",
+    "article": "il",
+    "examples": [
+      {
+        "sentence": "Il portoghese è importante.",
+        "notes": "بازبینی هم‌نشینی اسم"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 2 / 84 / (il) portoghese"
+  },
+  {
+    "id": "460412b0-723b-59be-8cd7-5e4255e7325e",
+    "front": "Francia",
+    "back": "فرانسه",
+    "article": "la",
+    "examples": [
+      {
+        "sentence": "La Francia è importante.",
+        "notes": "بازبینی هم‌نشینی اسم"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 2 / 85 / la Francia"
+  },
+  {
+    "id": "02dcc78e-d298-5500-96a8-37c21ae9dc5f",
+    "front": "francese",
+    "back": "فرانس وی",
+    "article": "il",
+    "examples": [
+      {
+        "sentence": "Il francese è importante.",
+        "notes": "بازبینی هم‌نشینی اسم"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 2 / 86 / (il) francese"
+  },
+  {
+    "id": "b2c1dec0-06d7-5901-b243-5185b231d97b",
+    "front": "chi?",
+    "back": "کی؟",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Chi è il professore?"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 2 / 87 / chi?"
+  },
+  {
+    "id": "adc5fea8-5f17-57dc-bdfb-f789fa50b669",
+    "front": "alla fine della lezione",
+    "back": "در پایان درس",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Alla fine della lezione facciamo un esercizio."
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 2 / 88 / alla fine della lezione"
+  },
+  {
+    "id": "e8c8005a-aabd-5547-b0ea-e7bfe76d1f6e",
+    "front": "fine",
+    "back": "پایان",
+    "article": "la",
+    "examples": [
+      {
+        "sentence": "Il testo descrive la fine.",
+        "notes": "بازبینی هم‌نشینی اسم"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 2 / 89 / la fine"
+  },
+  {
+    "id": "1af2fd80-326f-5fec-bb68-895a6d6e8d4a",
+    "front": "lezione",
+    "back": "درس",
+    "article": "la",
+    "examples": [
+      {
+        "sentence": "La lezione è importante."
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 2 / 90 / la lezione"
+  },
+  {
+    "id": "fdb686a6-cd2d-5189-bb60-244894a83c62",
+    "front": "Ciao!",
+    "back": "خداحافظ،سلام",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Ciao, come ti chiami?"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 2 / 91 / Ciao!"
+  },
+  {
+    "id": "7dc9eeaf-0e5f-5ba4-8565-b7dd18c12125",
+    "front": "ArrivederLa",
+    "back": "!خداحافظ",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Abbiamo parlato dell'arrivederLa.",
+        "notes": "بازبینی جنسیت و کاربرد"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 2 / 92 / ArrivederLa"
+  },
+  {
+    "id": "96ac5df1-c4cd-5f21-8796-1d2658415e88",
+    "front": "Alla prossima volta",
+    "back": "تا دفعه بعد",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Alla prossima volta, ragazzi!"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 2 / 93 / Alla prossima volta"
+  },
+  {
+    "id": "6f44e37f-7fd0-5079-94bc-035cef694b11",
+    "front": "A presto",
+    "back": "به ز ودی",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "A presto, buona giornata!"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 2 / 94 / A presto"
+  },
+  {
+    "id": "9b4138f5-63b9-5609-8b9d-964bb51578ae",
+    "front": "A domani",
+    "back": "تا فردا",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "A domani, ci vediamo a scuola!"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 2 / 95 / A domani"
+  },
+  {
+    "id": "ccdb60b8-f94a-54a1-8f5b-a8b9c8310d4f",
+    "front": "domani",
+    "back": "فردا",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Domani parto per Roma."
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 2 / 96 / domani"
+  },
+  {
+    "id": "b6156416-dce9-5f73-b02f-3b108225a0f4",
+    "front": "Buonanotte",
+    "back": "شب به خیر",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Buonanotte, a domani!"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 2 / 97 / Buonanotte"
+  },
+  {
+    "id": "2d1e528d-fd8d-5a7a-801d-a7b25b7f447f",
+    "front": "numero",
+    "back": "شماره،تعداد",
+    "article": "il",
+    "examples": [
+      {
+        "sentence": "Il numero è importante.",
+        "notes": "بازبینی هم‌نشینی اسم"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 2 / 98 / il numero"
+  },
+  {
+    "id": "880a3a96-c484-5eac-9a19-e72dd8e76414",
+    "front": "che?",
+    "back": "که ؟",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Che cosa desidera?"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 2 / 99 / che?"
+  },
+  {
+    "id": "abfbb2d6-4e24-5e46-82a7-69374714f014",
+    "front": "Qual è il Suo numero di telefono?",
+    "back": "شماره تلفن شما چیست ؟",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Qual è il Suo numero di telefono?"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 2 / 100 / Qual è il Suo numero di telefono?"
+  },
+  {
+    "id": "d5ea30ce-7ab8-5600-94b2-0a8e22b4231d",
+    "front": "telefono",
+    "back": "تلفن",
+    "article": "il",
+    "examples": [
+      {
+        "sentence": "Il telefono è importante.",
+        "notes": "بازبینی هم‌نشینی اسم"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 2 / 101 / il telefono"
+  },
+  {
+    "id": "fbd3fa67-2a41-505c-ba8f-61660533bdd0",
+    "front": "indirizzo",
+    "back": "نشانی",
+    "article": "l'",
+    "examples": [
+      {
+        "sentence": "L'indirizzo è importante.",
+        "notes": "بازبینی هم‌نشینی اسم"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 2 / 102 / l'indirizzo"
+  },
+  {
+    "id": "b4071ffe-fbed-5f11-9e7f-985c0a04790e",
+    "front": "via",
+    "back": "خیابان",
+    "article": "la",
+    "examples": [
+      {
+        "sentence": "La via è vicino alla stazione."
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 2 / 103 / la via"
+  },
+  {
+    "id": "134e54ee-e9a8-5ead-85b5-b7dbd2191d2a",
+    "front": "però",
+    "back": "اما",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Mi piace la città, però è cara."
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 2 / 104 / però"
+  },
+  {
+    "id": "3636d7ae-fdd1-5f20-8ff6-75a316e48425",
+    "front": "ho",
+    "back": "دارم",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Ho un biglietto per Roma."
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 2 / 105 / ho"
+  },
+  {
+    "id": "3d60c3d4-f68f-5cdd-9b34-cf23ccf66f68",
+    "front": "cellulare",
+    "back": "تلفن همراه",
+    "article": "il",
+    "examples": [
+      {
+        "sentence": "Il cellulare è importante.",
+        "notes": "بازبینی هم‌نشینی اسم"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 2 / 106 / il cellulare"
+  },
+  {
+    "id": "b2334f59-6beb-5665-98f4-2d7c1db721cb",
+    "front": "Come, scusi?",
+    "back": "چی ؟،ببخشید",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Come, scusi?"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 2 / 107 / Come, scusi?"
+  },
+  {
+    "id": "27718df1-4d99-5315-bbb3-43d5e35e94fa",
+    "front": "tuo numero",
+    "back": "شماره ت و",
+    "article": "il",
+    "examples": [
+      {
+        "sentence": "Il tuo numero è importante.",
+        "notes": "بازبینی هم‌نشینی اسم"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 2 / 108 / il tuo numero"
+  },
+  {
+    "id": "2891cc74-abe1-5d3c-91fe-5a91935b6566",
+    "front": "Come, scusa?",
+    "back": "ببخشید ؟",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Come, scusa?"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 2 / 109 / Come, scusa?"
+  },
+  {
+    "id": "4b3a255d-edb3-507e-bbdf-8d7880d30fdb",
+    "front": "avere",
+    "back": "داشتن",
+    "article": null,
+    "examples": [
+      {
+        "sentence": "Cerco di avere tempo."
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 2 / 110 / avere"
+  },
+  {
+    "id": "42dbc2ce-431b-5e22-849c-dc3018f6aeaf",
+    "front": "rubrica telefonica",
+    "back": "دفترچه تلفن",
+    "article": "la",
+    "examples": [
+      {
+        "sentence": "La rubrica telefonica è importante.",
+        "notes": "بازبینی هم‌نشینی اسم"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 2 / 111 / la rubrica telefonica"
+  },
+  {
+    "id": "98b001fd-f11a-519c-b331-ee8d47b21a19",
+    "front": "corso d'italiano",
+    "back": "دوره ایتالیایی",
+    "article": "il",
+    "examples": [
+      {
+        "sentence": "Il testo descrive il corso d'italiano.",
+        "notes": "بازبینی هم‌نشینی اسم"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 2 / 112 / il corso d'italiano"
+  },
+  {
+    "id": "b0d32121-04ae-5151-88fa-4ecaa9e43bc6",
+    "front": "nome",
+    "back": "نام",
+    "article": "il",
+    "examples": [
+      {
+        "sentence": "Il testo descrive il nome.",
+        "notes": "بازبینی هم‌نشینی اسم"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 2 / 113 / il nome"
+  },
+  {
+    "id": "2ac4eb56-f148-5ccd-acab-040ccd783292",
+    "front": "cognome",
+    "back": "نام خانوادگی",
+    "article": "il",
+    "examples": [
+      {
+        "sentence": "Abbiamo parlato del cognome.",
+        "notes": "بازبینی هم‌نشینی اسم"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 2 / 114 / il cognome"
+  },
+  {
+    "id": "138b2886-cc10-5221-b972-fc55bfb43c65",
+    "front": "piazza",
+    "back": "میدان",
+    "article": "la",
+    "examples": [
+      {
+        "sentence": "La piazza è vicino alla stazione."
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 2 / 115 / la piazza"
+  },
+  {
+    "id": "5eedaea2-d3b4-5473-a381-f2ae96788e2f",
+    "front": "viale",
+    "back": "خیابان",
+    "article": "il",
+    "examples": [
+      {
+        "sentence": "Ho cercato il viale in centro."
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 2 / 116 / il viale"
+  },
+  {
+    "id": "746069a8-3bde-5f8a-a27a-f58e04f9290e",
+    "front": "corso",
+    "back": "دوره",
+    "article": "il",
+    "examples": [
+      {
+        "sentence": "Il testo descrive il corso.",
+        "notes": "بازبینی هم‌نشینی اسم"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 2 / 117 / il corso"
+  },
+  {
+    "id": "4124850f-3934-551a-9cf2-77bb32736817",
+    "front": "largo",
+    "back": "گشاد",
+    "article": "il",
+    "examples": [
+      {
+        "sentence": "Il largo è importante.",
+        "notes": "بازبینی هم‌نشینی اسم"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 2 / 118 / il largo"
+  },
+  {
+    "id": "21166858-3d2f-5c64-a0c4-586d073677b4",
+    "front": "vicolo",
+    "back": "ک وچه",
+    "article": "il",
+    "examples": [
+      {
+        "sentence": "Il testo descrive il vicolo.",
+        "notes": "بازبینی هم‌نشینی اسم"
+      }
+    ],
+    "sourceReference": "Espresso 1 / 1 / PDF 2 / 119 / il vicolo"
+  }
+]

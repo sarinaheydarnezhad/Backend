@@ -5,9 +5,9 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Flashcards.Infrastructure.Sync;
 
-internal static class SyncBootstrap
+public static class SyncBootstrap
 {
-    internal static async Task LockHeadAsync(FlashcardsDbContext database, Guid userId, CancellationToken cancellationToken)
+    public static async Task LockHeadAsync(FlashcardsDbContext database, Guid userId, CancellationToken cancellationToken)
     {
         if (await database.SyncHeads.Where(item => item.UserId == userId)
             .ExecuteUpdateAsync(update => update.SetProperty(item => item.Version, item => item.Version), cancellationToken) == 1) return;
@@ -27,9 +27,9 @@ internal static class SyncBootstrap
             .Select(item => (long?)item.Version).SingleOrDefaultAsync(cancellationToken) ?? 0;
         if (version != 0) return version;
         if (await database.SyncChanges.AnyAsync(item => item.UserId == userId, cancellationToken)) throw Inconsistent();
-        var decks = await database.Decks.AsNoTracking().Where(item => item.UserId == userId).OrderBy(item => item.Id).ToListAsync(cancellationToken);
-        var cards = await database.Cards.AsNoTracking().Where(item => item.Deck.UserId == userId).OrderBy(item => item.Id).ToListAsync(cancellationToken);
-        var states = await database.CardReviewStates.AsNoTracking().Where(item => item.Card.Deck.UserId == userId)
+        var decks = await database.Decks.AsNoTracking().Where(item => item.UserId == userId && item.CollectionId == null).OrderBy(item => item.Id).ToListAsync(cancellationToken);
+        var cards = await database.Cards.AsNoTracking().Where(item => item.Deck.UserId == userId && item.Deck.CollectionId == null).OrderBy(item => item.Id).ToListAsync(cancellationToken);
+        var states = await database.CardReviewStates.AsNoTracking().Where(item => item.Card.Deck.UserId == userId && item.Card.Deck.CollectionId == null)
             .OrderBy(item => item.CardId).ToListAsync(cancellationToken);
         var reviews = await database.ReviewEvents.AsNoTracking().Where(item => item.UserId == userId).ToListAsync(cancellationToken);
         var settings = await database.UserSettings.AsNoTracking().SingleOrDefaultAsync(item => item.UserId == userId, cancellationToken);
@@ -91,7 +91,7 @@ internal static class SyncBootstrap
         foreach (var card in cards)
         {
             Record("card", card.Id, card.ArchivedAtUtc is null ? "upsert" : "archive", SyncService.CardSnapshot(card), card.UpdatedAtUtc);
-            await database.Cards.Where(item => item.Id == card.Id && item.Deck.UserId == userId)
+            await database.Cards.Where(item => item.Id == card.Id && item.Deck.UserId == userId && item.Deck.CollectionId == null)
                 .ExecuteUpdateAsync(update => update.SetProperty(item => item.SyncVersion, version), cancellationToken);
         }
         foreach (var review in reviews.OrderBy(item => item.ReviewedAtUtc).ThenBy(item => item.Id))
@@ -103,7 +103,7 @@ internal static class SyncBootstrap
         foreach (var state in states)
         {
             Record("reviewState", state.CardId, "upsert", SyncService.StateSnapshot(state), state.UpdatedAtUtc);
-            await database.CardReviewStates.Where(item => item.CardId == state.CardId && item.Card.Deck.UserId == userId)
+            await database.CardReviewStates.Where(item => item.CardId == state.CardId && item.Card.Deck.UserId == userId && item.Card.Deck.CollectionId == null)
                 .ExecuteUpdateAsync(update => update.SetProperty(item => item.SyncVersion, version), cancellationToken);
         }
         if (settings is not null)

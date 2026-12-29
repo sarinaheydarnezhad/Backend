@@ -55,7 +55,7 @@ public sealed class SubscriptionTests : IAsyncLifetime
         var catalog = (await _client.GetFromJsonAsync<PlanCatalogResponse>("/api/v1/plans"))!;
         Assert.Equal("Toman", catalog.Currency);
         Assert.False(catalog.PurchaseSupported);
-        Assert.Equal(new PlanLimits(1, 50), catalog.FreeLimits);
+        Assert.Equal(new PlanLimits(null, 120), catalog.FreeLimits);
         Assert.Equal(2, catalog.Plans.Count);
         var plus = Assert.Single(catalog.Plans, plan => plan.Plan == "Plus");
         Assert.Equal(new[] { new PlanPrice(1, 70000), new PlanPrice(6, 294000), new PlanPrice(12, 420000) }, plus.Prices);
@@ -264,19 +264,18 @@ public sealed class SubscriptionTests : IAsyncLifetime
         using (var scope = _factory.Services.CreateScope())
         {
             var database = scope.ServiceProvider.GetRequiredService<FlashcardsDbContext>();
-            database.Cards.AddRange(Enumerable.Range(0, 50).Select(number => new Card { DeckId = deckId, FrontText = $"word {number}", Meaning = "meaning" }));
+            database.Cards.AddRange(Enumerable.Range(0, 120).Select(number => new Card { DeckId = deckId, FrontText = $"word {number}", Meaning = "meaning" }));
             await database.SaveChangesAsync();
         }
-        var card = new CardPayload(deckId, "Fifty-first", "meaning", null, null, JsonSerializer.SerializeToElement(Array.Empty<string>()));
+        var card = new CardPayload(deckId, "Over limit", "meaning", null, null, JsonSerializer.SerializeToElement(Array.Empty<string>()));
         Assert.Equal(HttpStatusCode.OK, (await PushAsync("card", Guid.NewGuid(), card)).StatusCode);
         var active = await CurrentAsync();
         Assert.True(active.Entitlements.IsActive);
         Assert.False(active.Entitlements.WithinFreeTierLimits);
-        Assert.Equal(new LearningUsage(2, 51), active.Entitlements.Usage);
+        Assert.Equal(new LearningUsage(2, 121), active.Entitlements.Usage);
         _clock.Now = _clock.Now.AddHours(1);
         var denied = await _client.PostAsJsonAsync("/api/v1/decks", new { name = "Third" });
-        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
-        Assert.Contains("free_tier_deck_limit", await denied.Content.ReadAsStringAsync());
+        Assert.Equal(HttpStatusCode.Created, denied.StatusCode);
         var deniedCard = await PushAsync("card", Guid.NewGuid(), card);
         Assert.Equal(HttpStatusCode.Forbidden, deniedCard.StatusCode);
         Assert.Contains("free_tier_card_limit", await deniedCard.Content.ReadAsStringAsync());
@@ -284,11 +283,11 @@ public sealed class SubscriptionTests : IAsyncLifetime
         var expired = await CurrentAsync();
         Assert.False(expired.Entitlements.IsActive);
         Assert.False(expired.Entitlements.WithinFreeTierLimits);
-        Assert.Equal(new LearningUsage(2, 51), expired.Entitlements.Usage);
+        Assert.Equal(new LearningUsage(3, 121), expired.Entitlements.Usage);
         using var inspect = _factory.Services.CreateScope();
         var saved = inspect.ServiceProvider.GetRequiredService<FlashcardsDbContext>();
-        Assert.Equal(2, await saved.Decks.CountAsync());
-        Assert.Equal(51, await saved.Cards.CountAsync());
+        Assert.Equal(3, await saved.Decks.CountAsync());
+        Assert.Equal(121, await saved.Cards.CountAsync());
         Assert.Equal("Edited", (await saved.Decks.FindAsync(deckId))!.Name);
     }
 
@@ -303,14 +302,14 @@ public sealed class SubscriptionTests : IAsyncLifetime
         var owner = await LoginAsync("owner@example.com");
         await SeedAsync(owner, status, plan, _clock.Now.AddHours(startHours), _clock.Now.AddHours(expiryHours));
         Assert.Equal(HttpStatusCode.Created, (await _client.PostAsJsonAsync("/api/v1/decks", new { name = "First" })).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await _client.PostAsJsonAsync("/api/v1/decks", new { name = "Second" })).StatusCode);
+        Assert.Equal(HttpStatusCode.Created, (await _client.PostAsJsonAsync("/api/v1/decks", new { name = "Second" })).StatusCode);
     }
 
     [Theory]
-    [InlineData(1, 50, false, true)]
-    [InlineData(2, 1, false, false)]
-    [InlineData(1, 51, false, false)]
-    [InlineData(2, 51, true, true)]
+    [InlineData(1, 120, false, true)]
+    [InlineData(2, 1, false, true)]
+    [InlineData(1, 121, false, false)]
+    [InlineData(2, 121, true, true)]
     public async Task Study_authorization_and_all_review_sync_paths_use_current_account_entitlements(
         int deckCount, int cardCount, bool plus, bool allowed)
     {
@@ -340,8 +339,8 @@ public sealed class SubscriptionTests : IAsyncLifetime
         {
             var error = await review.Content.ReadFromJsonAsync<JsonElement>();
             Assert.Equal("free_tier_dataset_limit", error.GetProperty("code").GetString());
-            Assert.Equal(1, error.GetProperty("limits").GetProperty("decks").GetInt32());
-            Assert.Equal(50, error.GetProperty("limits").GetProperty("cards").GetInt32());
+            Assert.Equal(JsonValueKind.Null, error.GetProperty("limits").GetProperty("decks").ValueKind);
+            Assert.Equal(120, error.GetProperty("limits").GetProperty("cards").GetInt32());
             Assert.Equal(cardCount, error.GetProperty("usage").GetProperty("cards").GetInt32());
         }
         if (plus)
@@ -373,6 +372,8 @@ public sealed class SubscriptionTests : IAsyncLifetime
             var database = scope.ServiceProvider.GetRequiredService<FlashcardsDbContext>();
             database.Decks.AddRange(new Deck { Id = deckId, UserId = owner, Name = "First" },
                 new Deck { Id = extraDeck, UserId = owner, Name = "Extra" });
+            database.Cards.AddRange(Enumerable.Range(0, 120).Select(index => new Card
+                { DeckId = extraDeck, FrontText = $"Word {index}", Meaning = "Meaning" }));
             await database.SaveChangesAsync();
         }
         var initialFeed = (await _client.GetFromJsonAsync<SyncPullResponse>("/api/v1/sync/pull?cursor=0"))!;
@@ -383,19 +384,26 @@ public sealed class SubscriptionTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.OK, (await _client.PostAsJsonAsync("/api/v1/sync/push", new SyncPushRequest([archive]))).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await _client.PostAsync("/api/v1/me/study/authorize", null)).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await PushAsync("card", Guid.NewGuid(), card)).StatusCode);
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var database = scope.ServiceProvider.GetRequiredService<FlashcardsDbContext>();
+            database.Cards.AddRange(Enumerable.Range(0, 119).Select(index => new Card
+                { DeckId = deckId, FrontText = $"Active {index}", Meaning = "Meaning" }));
+            await database.SaveChangesAsync();
+        }
         var changes = Enumerable.Range(0, 50).Select(number => new SyncPushChange(Guid.NewGuid(), Guid.NewGuid(), "card", Guid.NewGuid(), "upsert", _clock.Now, 0,
             JsonSerializer.SerializeToElement(card, new JsonSerializerOptions(JsonSerializerDefaults.Web)))).ToArray();
         Assert.Equal(HttpStatusCode.Forbidden, (await _client.PostAsJsonAsync("/api/v1/sync/push", new SyncPushRequest(changes))).StatusCode);
         using var inspect = _factory.Services.CreateScope();
         var saved = inspect.ServiceProvider.GetRequiredService<FlashcardsDbContext>();
-        Assert.Single(await saved.Cards.ToListAsync());
-        Assert.Equal(initialFeed.Cursor + 2, await saved.SyncChanges.CountAsync());
+        Assert.Equal(240, await saved.Cards.CountAsync());
+        Assert.Equal(initialFeed.LatestVersion + 2, await saved.SyncChanges.CountAsync());
         Assert.Equal(2, await saved.Decks.CountAsync());
         Assert.NotNull((await saved.Decks.FindAsync(extraDeck))!.ArchivedAtUtc);
     }
 
     [Fact]
-    public async Task Excess_cards_also_block_deck_creation_and_plus_of_another_account_does_not_authorize_study()
+    public async Task Archived_cards_do_not_count_towards_the_free_limit()
     {
         Assert.Equal(HttpStatusCode.Unauthorized, (await _client.PostAsync("/api/v1/me/study/authorize", null)).StatusCode);
         var paidOwner = await LoginAsync("paid@example.com");
@@ -408,9 +416,9 @@ public sealed class SubscriptionTests : IAsyncLifetime
             database.Cards.AddRange(Enumerable.Range(0, 51).Select(number => new Card { Deck = archived, FrontText = $"Card {number}", Meaning = "Meaning" }));
             await database.SaveChangesAsync();
         }
-        Assert.Equal(HttpStatusCode.Forbidden, (await _client.PostAsJsonAsync("/api/v1/decks", new { name = "New", userId = paidOwner })).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await _client.PostAsync($"/api/v1/me/study/authorize?userId={paidOwner}", null)).StatusCode);
-        Assert.Empty((await _client.GetFromJsonAsync<JsonElement>("/api/v1/me/decks")).EnumerateArray());
+        Assert.Equal(HttpStatusCode.Created, (await _client.PostAsJsonAsync("/api/v1/decks", new { name = "New", userId = paidOwner })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await _client.PostAsync($"/api/v1/me/study/authorize?userId={paidOwner}", null)).StatusCode);
+        Assert.Single((await _client.GetFromJsonAsync<JsonElement>("/api/v1/me/decks")).EnumerateArray());
         Assert.Equal(HttpStatusCode.OK, (await _client.GetAsync("/api/v1/sync/pull?cursor=0")).StatusCode);
     }
 
@@ -431,8 +439,7 @@ public sealed class SubscriptionTests : IAsyncLifetime
         await SeedAsync(owner, SubscriptionStatus.Active, SubscriptionPlan.Plus, _clock.Now.AddHours(-1), _clock.Now.AddHours(1));
         _queries.Commands.Clear();
         await service.EnsureDeckCreationAllowedAsync(owner);
-        Assert.Single(_queries.Commands);
-        Assert.DoesNotContain("COUNT(*)", _queries.Commands[0]);
+        Assert.Empty(_queries.Commands);
         _queries.Commands.Clear();
         Assert.True((await service.AuthorizeStudyAsync(owner)).IsActive);
         Assert.Equal(2, _queries.Commands.Count);

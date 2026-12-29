@@ -16,6 +16,7 @@ public static class V1Endpoints
     public static IEndpointRouteBuilder MapV1Endpoints(this IEndpointRouteBuilder endpoints)
     {
         var v1 = endpoints.MapGroup("/api/v1").WithTags("v1");
+        v1.MapLibrary();
         v1.MapBackups();
         v1.MapSubscriptions();
         v1.MapMyketPayments();
@@ -100,21 +101,21 @@ public static class V1Endpoints
         mine.MapGet("/", async (ClaimsPrincipal principal, UserService users, CancellationToken cancellationToken) =>
         {
             var user = await users.FindByIdAsync(AuthenticatedIdentity.FromClaims(principal).UserId, cancellationToken);
-            return user is null ? Results.NotFound() : Results.Ok(new { user.Id, user.DisplayName, user.Email, user.PhoneNumber });
+            return user is null ? Results.NotFound() : Results.Ok(new { user.Id, user.DisplayName, user.Email, user.PhoneNumber, user.LearningAlgorithm });
         });
         mine.MapPut("/profile", async (UpdateProfileRequest request, ClaimsPrincipal principal, UserService users, CancellationToken cancellationToken) =>
         {
             if (string.IsNullOrWhiteSpace(request.DisplayName) || request.DisplayName.Trim().Length > 120)
                 return Results.BadRequest(new { error = "Enter a name between 1 and 120 characters." });
             var user = await users.UpdateDisplayNameAsync(AuthenticatedIdentity.FromClaims(principal).UserId, request.DisplayName, cancellationToken);
-            return user is null ? Results.NotFound() : Results.Ok(new { user.Id, user.DisplayName, user.Email, user.PhoneNumber });
+            return user is null ? Results.NotFound() : Results.Ok(new { user.Id, user.DisplayName, user.Email, user.PhoneNumber, user.LearningAlgorithm });
         });
         mine.MapGet("/decks", async (ClaimsPrincipal principal, FlashcardsQueries queries, CancellationToken cancellationToken) =>
             Results.Ok((await queries.GetUserDecksAsync(AuthenticatedIdentity.FromClaims(principal).UserId, cancellationToken: cancellationToken))
                 .Select(deck => new { deck.Id, deck.Name, deck.ReviewSystem, deck.ArchivedAtUtc })));
         mine.MapGet("/decks/{deckId:guid}/cards", async (Guid deckId, ClaimsPrincipal principal, FlashcardsQueries queries, CancellationToken cancellationToken) =>
             Results.Ok((await queries.GetCardsByDeckAsync(AuthenticatedIdentity.FromClaims(principal).UserId, deckId, cancellationToken: cancellationToken))
-                .Select(card => new { card.Id, card.DeckId, card.FrontText, card.Meaning, card.ArchivedAtUtc })));
+                .Select(card => new { card.Id, card.DeckId, card.FrontText, card.Meaning, card.Article, card.Plural, card.Category, card.Phonetic, card.ExamplesJson, card.ArchivedAtUtc })));
         mine.MapGet("/cards/{cardId:guid}/review-state", async (Guid cardId, ClaimsPrincipal principal, FlashcardsQueries queries, CancellationToken cancellationToken) =>
         {
             var state = await queries.GetReviewStateAsync(AuthenticatedIdentity.FromClaims(principal).UserId, cardId, cancellationToken);

@@ -24,6 +24,7 @@
     <Using Include="Xunit" />
     <None Update="SchedulingVectors.json" CopyToOutputDirectory="PreserveNewest" />
     <None Update="CardContentVectors.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../library/production/*.json" Link="Library/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>
