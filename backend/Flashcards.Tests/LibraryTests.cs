@@ -37,6 +37,10 @@ public sealed partial class SyncTests
             d.GetProperty("id").GetGuid() == deckId).GetProperty("count").GetInt32());
         var starter = await _client.GetFromJsonAsync<JsonElement>($"/api/v1/library/starter-sources?goalId={goalId}&level=A1");
         Assert.Equal(70, starter.GetProperty("ids").GetArrayLength());
+        var preview = await _client.GetFromJsonAsync<JsonElement>($"/api/v1/library/starter-sources?goalId={goalId}&level=A1&includeCards=true");
+        Assert.Equal(70, preview.GetProperty("cards").GetArrayLength());
+        var missing = await _client.GetFromJsonAsync<JsonElement>($"/api/v1/library/starter-sources?goalId={goalId}&level=B2&includeCards=true");
+        Assert.False(missing.GetProperty("complete").GetBoolean());
         var review = Change("reviewEvent", Guid.NewGuid(), "create",
             new ReviewEventPayload(deckId, cardId, 1, 2, "success", DateTimeOffset.UtcNow, null));
         foreach (var email in new[] { "library1@example.com", "library2@example.com" })

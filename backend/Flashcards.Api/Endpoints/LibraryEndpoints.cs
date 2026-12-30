@@ -22,8 +22,7 @@ internal static class LibraryEndpoints
             return Results.Ok(new { collections, decks });
         });
         var mine = v1.MapGroup("/me/library").RequireAuthorization();
-        // Candidate IDs only. Reading candidates does not grant access to paid decks.
-        v1.MapGet("/library/starter-sources", async (Guid goalId, string level, FlashcardsDbContext db, CancellationToken ct) =>
+        v1.MapGet("/library/starter-sources", async (Guid goalId, string level, bool? includeCards, FlashcardsDbContext db, CancellationToken ct) =>
         {
             if (level is not ("A1" or "A2" or "B1" or "B2")) return Results.BadRequest();
             if (!await db.Collections.AnyAsync(c => c.Id == goalId && c.ParentId == null &&
@@ -36,7 +35,13 @@ internal static class LibraryEndpoints
                 select new { card.Id, card.FrontText, card.Meaning, card.Article }).ToListAsync(ct);
             var ids = candidates.DistinctBy(c => (c.FrontText.ToUpperInvariant(), c.Meaning, c.Article))
                 .Take(70).Select(c => c.Id).ToArray();
-            return Results.Ok(new { ids, complete = ids.Length == 70 });
+            if (includeCards != true || ids.Length != 70)
+                return Results.Ok(new { ids, complete = ids.Length == 70 });
+            var cards = await db.Cards.AsNoTracking().Where(c => ids.Contains(c.Id) &&
+                c.ArchivedAtUtc == null && c.Deck.ArchivedAtUtc == null)
+                .Select(c => new { c.Id, c.FrontText, c.Meaning, c.Article, c.Plural, c.Phonetic, c.Category, c.ExamplesJson })
+                .ToListAsync(ct);
+            return Results.Ok(new { ids, complete = cards.Count == 70, cards });
         });
         mine.MapGet("/", async (ClaimsPrincipal principal, FlashcardsDbContext db, EntitlementService access, CancellationToken ct) =>
             await Contents(db, access, AuthenticatedIdentity.FromClaims(principal).UserId, ct));
