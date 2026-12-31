@@ -26,6 +26,8 @@ public sealed partial class SyncTests
             Assert.Equal(new LibrarySeed.Result(23, 61, 119, 0, 0), await LibrarySeed.ImportAsync(db, catalog));
             Assert.Equal(new LibrarySeed.Result(0, 0, 0, 0, 203), await LibrarySeed.ImportAsync(db, catalog));
             Assert.Equal(24, await db.Collections.CountAsync());
+            Assert.Equal(23, await db.Collections.CountAsync(c => c.Image != null));
+            Assert.Null(manual.Image);
             Assert.Equal("Manual", (await db.Collections.FindAsync(manual.Id))!.Title);
             deckId = await db.Decks.Where(d => d.Name == "Lesson 1").Select(d => d.Id).SingleAsync();
             cardId = await db.Cards.Where(c => c.FrontText == "Ciao").Select(c => c.Id).SingleAsync();
@@ -33,6 +35,8 @@ public sealed partial class SyncTests
                 .Select(c => c.Id).FirstAsync();
         }
         var library = await _client.GetFromJsonAsync<JsonElement>("/api/v1/library");
+        Assert.Equal(23, library.GetProperty("collections").EnumerateArray().Count(c =>
+            c.GetProperty("image").ValueKind == JsonValueKind.String));
         Assert.Equal(119, library.GetProperty("decks").EnumerateArray().Single(d =>
             d.GetProperty("id").GetGuid() == deckId).GetProperty("count").GetInt32());
         var starter = await _client.GetFromJsonAsync<JsonElement>($"/api/v1/library/starter-sources?goalId={goalId}&level=A1");

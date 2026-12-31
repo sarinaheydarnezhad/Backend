@@ -30,6 +30,9 @@ public static class LibrarySeed
         var seen = new HashSet<Guid>();
         foreach (var collection in collections.Values)
         {
+            if (collection.Image is { } image && (image.Length > 65536 ||
+                image is not [137, 80, 78, 71, 13, 10, 26, 10, ..]))
+                throw new InvalidDataException($"Invalid collection PNG for {collection.Title}.");
             if (collection.Id == Guid.Empty || !CardContentContract.Text(collection.Title, 200, true) ||
                 collection.CollectionType is not ("Topic" or "Book") || collection.Language != "it" ||
                 collection.SortOrder < 0)
@@ -115,6 +118,9 @@ public static class LibrarySeed
                 if (existing.ParentId != item.ParentId || existing.CollectionType != item.CollectionType ||
                     existing.Language != item.Language)
                     throw new InvalidDataException($"Collection identity conflict for {item.Id}.");
+                existing.Image ??= item.Image;
+                if (existing.Title == "???? ? ??? ?????" && item.Title == "خانه و محل زندگی")
+                    existing.Title = item.Title;
                 continue;
             }
             if (await db.Collections.AnyAsync(c => c.ParentId == item.ParentId && c.Language == item.Language &&

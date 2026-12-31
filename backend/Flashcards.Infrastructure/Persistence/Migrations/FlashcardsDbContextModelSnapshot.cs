@@ -199,6 +199,9 @@ namespace Flashcards.Infrastructure.Persistence.Migrations
                         .HasMaxLength(8)
                         .HasColumnType("nvarchar(8)");
 
+                    b.Property<byte[]>("Image")
+                        .HasColumnType("varbinary(max)");
+
                     b.Property<string>("Language")
                         .IsRequired()
                         .HasMaxLength(32)

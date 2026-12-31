@@ -64,6 +64,7 @@ public sealed class RefreshToken
 
 public sealed class Collection
 {
+    public byte[]? Image { get; set; }
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid? ParentId { get; set; }
     public string Title { get; set; } = string.Empty;

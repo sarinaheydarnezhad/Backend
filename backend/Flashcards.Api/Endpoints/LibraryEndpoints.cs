@@ -19,7 +19,14 @@ internal static class LibraryEndpoints
                 .OrderBy(d => d.SortOrder).ThenBy(d => d.Id)
                 .Select(d => new { d.Id, d.CollectionId, d.Name, d.Description, d.Language, d.RequiresPlus,
                     Count = d.Cards.Count(c => c.ArchivedAtUtc == null) }).ToListAsync(ct);
-            return Results.Ok(new { collections, decks });
+            var levels = await db.Cards.Where(c => c.ArchivedAtUtc == null &&
+                    c.Deck.CollectionId != null && c.Deck.ArchivedAtUtc == null)
+                .Select(c => new { c.DeckId, c.Level }).Distinct().ToListAsync(ct);
+            var byDeck = levels.ToLookup(c => c.DeckId, c => c.Level);
+            return Results.Ok(new { collections, decks = decks.Select(d => new {
+                d.Id, d.CollectionId, d.Name, d.Description, d.Language, d.RequiresPlus, d.Count,
+                Levels = byDeck[d.Id]
+            }) });
         });
         var mine = v1.MapGroup("/me/library").RequireAuthorization();
         v1.MapGet("/library/starter-sources", async (Guid goalId, string level, bool? includeCards, FlashcardsDbContext db, CancellationToken ct) =>

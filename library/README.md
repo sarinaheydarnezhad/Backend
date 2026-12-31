@@ -43,6 +43,8 @@ For another lesson, use a separate output file and add its deck to the catalog w
 
 ## SQL Server deployment
 
+For an existing Library, apply `LeronaCollectionImages` and rerun the importer below. The catalog contains 23 PNGs rendered from the v16 topic icons, goal icons and Espresso covers. The importer fills missing Collection images and preserves existing ones. The Images counter refers to card pictures. Verify the Collection pictures with `SELECT COUNT(*) FROM Collections WHERE Image IS NOT NULL` and check the Library tab in the updated app.
+
 Run from the Backend directory using .NET 10 and the EF Core 10 CLI. First use a disposable SQL Server database, then repeat against the approved production database after reviewing the hierarchy and images. Set `ConnectionStrings__FlashcardsDb` from the target environment's secret store. The following commands target only the Flashcards context. Keep the name of the selected database explicit.
 
 ```powershell
